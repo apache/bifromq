@@ -147,14 +147,6 @@ public class ReplicaCntBalancer extends RuleBasedPlacementBalancer {
             KVRangeDescriptor rangeDescriptor = rangeLeader.descriptor();
             ClusterConfig clusterConfig = rangeDescriptor.getConfig();
 
-            // if there is running config change process, abort generation and wait for the next round
-            // keep range config change as linear as possible
-            if (clusterConfig.getNextVotersCount() > 0 || clusterConfig.getNextLearnersCount() > 0) {
-                expectedRangeLayout.clear();
-                // shortcut
-                return true;
-            }
-
             final Set<String> voters = new HashSet<>(clusterConfig.getVotersList());
             final Set<String> learners = new HashSet<>(clusterConfig.getLearnersList());
 
@@ -163,6 +155,12 @@ public class ReplicaCntBalancer extends RuleBasedPlacementBalancer {
             sanitize(learners, liveStores);
 
             Boundary boundary = entry.getKey();
+            if (clusterConfig.getNextVotersCount() > 0 || clusterConfig.getNextLearnersCount() > 0) {
+                // a range in the middle of a config change is left untouched until it is finalized,
+                // without blocking balancing of the other ranges
+                expectedRangeLayout.put(boundary, buildConfig(voters, learners));
+                continue;
+            }
             int targetVoters = Math.min(expectedVoters, liveStores.size());
             boolean needFix = voters.size() != targetVoters;
             if (!meetingGoal && needFix) {
@@ -258,6 +256,10 @@ public class ReplicaCntBalancer extends RuleBasedPlacementBalancer {
             Set<String> learners = new HashSet<>(clusterConfig.getLearnersList());
             sanitize(voters, liveStores);
             sanitize(learners, liveStores);
+            if (clusterConfig.getNextVotersCount() > 0 || clusterConfig.getNextLearnersCount() > 0) {
+                // keep the layout generated above for the range in config change
+                continue;
+            }
 
             boolean changed = false;
 
@@ -353,6 +355,11 @@ public class ReplicaCntBalancer extends RuleBasedPlacementBalancer {
             SortedSet<String> voterSorted = Sets.newTreeSet(cc.getVotersList());
             sanitize(learners, liveStores);
             voterSorted.retainAll(liveStores);
+            if (cc.getNextVotersCount() > 0 || cc.getNextLearnersCount() > 0) {
+                // leave the range in config change untouched
+                expectedRangeLayout.put(boundary, buildConfig(voterSorted, learners));
+                continue;
+            }
 
             if (!meetingGoal) {
                 meet:
@@ -428,6 +435,11 @@ public class ReplicaCntBalancer extends RuleBasedPlacementBalancer {
             SortedSet<String> learnerSorted = Sets.newTreeSet(cc.getLearnersList());
             sanitize(voters, liveStores);
             learnerSorted.retainAll(liveStores);
+            if (cc.getNextVotersCount() > 0 || cc.getNextLearnersCount() > 0) {
+                // leave the range in config change untouched
+                expectedRangeLayout.put(boundary, buildConfig(voters, learnerSorted));
+                continue;
+            }
 
             if (!meetingGoal) {
                 meet:

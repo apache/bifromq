@@ -56,6 +56,52 @@ public class ReplicaCntBalancerTest {
     }
 
     @Test
+    public void jointConfigRangeDoesNotBlockOtherRanges() {
+        KVRangeId rangeId1 = KVRangeId.newBuilder().setEpoch(1).setId(1).build();
+        KVRangeDescriptor range1 = KVRangeDescriptor.newBuilder()
+            .setId(rangeId1)
+            .setVer(1)
+            .setState(State.StateType.Normal)
+            .setRole(RaftNodeStatus.Leader)
+            .setBoundary(Boundary.newBuilder().setEndKey(ByteString.copyFromUtf8("z")).build())
+            .setConfig(ClusterConfig.newBuilder()
+                .addVoters("localStore")
+                .addNextVoters("peerStore")
+                .build())
+            .build();
+        KVRangeId rangeId2 = KVRangeId.newBuilder().setEpoch(1).setId(2).build();
+        KVRangeDescriptor range2 = KVRangeDescriptor.newBuilder()
+            .setId(rangeId2)
+            .setVer(1)
+            .setState(State.StateType.Normal)
+            .setRole(RaftNodeStatus.Leader)
+            .setBoundary(Boundary.newBuilder().setStartKey(ByteString.copyFromUtf8("z")).build())
+            .setConfig(ClusterConfig.newBuilder()
+                .addVoters("localStore")
+                .build())
+            .build();
+        KVRangeStoreDescriptor localStore = KVRangeStoreDescriptor.newBuilder()
+            .setId("localStore")
+            .addRanges(range1)
+            .addRanges(range2)
+            .build();
+        KVRangeStoreDescriptor peerStore = KVRangeStoreDescriptor.newBuilder().setId("peerStore").build();
+        KVRangeStoreDescriptor s3 = KVRangeStoreDescriptor.newBuilder().setId("s3").build();
+        KVRangeStoreDescriptor s4 = KVRangeStoreDescriptor.newBuilder().setId("s4").build();
+
+        balancer = new ReplicaCntBalancer("testCluster", "localStore", 3, 0);
+        balancer.update(Set.of(localStore, peerStore, s3, s4));
+
+        BalanceResult result = balancer.balance();
+        assertSame(result.type(), BalanceResultType.BalanceNow);
+        ChangeConfigCommand cmd = (ChangeConfigCommand) ((BalanceNow<?>) result).command;
+        // the range in config change is left untouched, the other range still gets voters added
+        assertEquals(cmd.getKvRangeId(), rangeId2);
+        assertTrue(cmd.getVoters().contains("localStore"));
+        assertTrue(cmd.getVoters().contains("peerStore"));
+    }
+
+    @Test
     public void balanceWithNoLeaderRange() {
         Set<KVRangeStoreDescriptor> storeDescriptors = new HashSet<>();
         balancer.update(storeDescriptors);

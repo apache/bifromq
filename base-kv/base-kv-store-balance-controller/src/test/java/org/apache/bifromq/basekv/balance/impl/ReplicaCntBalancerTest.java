@@ -56,6 +56,36 @@ public class ReplicaCntBalancerTest {
     }
 
     @Test
+    public void underReplicatedRangeAddsOnlyMissingVoters() {
+        KVRangeId rangeId = KVRangeId.newBuilder().setEpoch(1).setId(1).build();
+        KVRangeDescriptor range = KVRangeDescriptor.newBuilder()
+            .setId(rangeId)
+            .setVer(1)
+            .setState(State.StateType.Normal)
+            .setRole(RaftNodeStatus.Leader)
+            .setBoundary(FULL_BOUNDARY)
+            .setConfig(ClusterConfig.newBuilder()
+                .addVoters("localStore")
+                .build())
+            .build();
+        Set<KVRangeStoreDescriptor> stores = new HashSet<>();
+        stores.add(KVRangeStoreDescriptor.newBuilder().setId("localStore").addRanges(range).build());
+        for (int i = 1; i <= 6; i++) {
+            stores.add(KVRangeStoreDescriptor.newBuilder().setId("store" + i).build());
+        }
+
+        balancer = new ReplicaCntBalancer("testCluster", "localStore", 3, 0);
+        balancer.update(stores);
+
+        BalanceResult result = balancer.balance();
+        assertSame(result.type(), BalanceResultType.BalanceNow);
+        ChangeConfigCommand cmd = (ChangeConfigCommand) ((BalanceNow<?>) result).command;
+        // must not promote the rest live stores as voters
+        assertEquals(cmd.getVoters().size(), 3);
+        assertTrue(cmd.getVoters().contains("localStore"));
+    }
+
+    @Test
     public void balanceWithNoLeaderRange() {
         Set<KVRangeStoreDescriptor> storeDescriptors = new HashSet<>();
         balancer.update(storeDescriptors);

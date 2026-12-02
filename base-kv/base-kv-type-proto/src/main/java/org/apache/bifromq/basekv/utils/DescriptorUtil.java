@@ -43,6 +43,15 @@ import org.apache.bifromq.basekv.raft.proto.RaftNodeStatus;
  * Utilities for processing descriptor.
  */
 public class DescriptorUtil {
+    // When multiple replicas of the same range claim to be the leader (e.g. a stale descriptor left by a
+    // dead store), prefer the freshest view: higher committed config version first, then later report time,
+    // and fall back to the smallest range id and store id to keep the choice deterministic.
+    private static final Comparator<RangeLeader> LEADER_ORDER =
+        Comparator.comparingLong((RangeLeader l) -> l.descriptor().getId().getId())
+            .thenComparing(Comparator.comparingLong((RangeLeader l) -> l.descriptor().getVer()).reversed())
+            .thenComparing(Comparator.comparingLong((RangeLeader l) -> l.descriptor().getHlc()).reversed())
+            .thenComparing(RangeLeader::storeId);
+
     /**
      * Organize storeDescriptors by epoch.
      *
@@ -112,8 +121,7 @@ public class DescriptorUtil {
      */
     public static NavigableMap<Boundary, RangeLeader> getRangeLeaders(
         Map<KVRangeId, Map<String, KVRangeDescriptor>> rangeMap) {
-        NavigableSet<RangeLeader> firstRangeLeaders = new TreeSet<>(
-            Comparator.comparingLong(l -> l.descriptor().getId().getId()));
+        NavigableSet<RangeLeader> firstRangeLeaders = new TreeSet<>(LEADER_ORDER);
         NavigableMap<ByteString, NavigableSet<RangeLeader>> sortedLeaderRanges = new TreeMap<>(
             ByteString.unsignedLexicographicalComparator());
         for (KVRangeId rangeId : rangeMap.keySet()) {
@@ -128,8 +136,7 @@ public class DescriptorUtil {
                                 firstRangeLeaders.add(new RangeLeader(storeId, rangeDescriptor));
                                 continue;
                             }
-                            sortedLeaderRanges.computeIfAbsent(startKey,
-                                    k -> new TreeSet<>(Comparator.comparingLong(l -> l.descriptor().getId().getId())))
+                            sortedLeaderRanges.computeIfAbsent(startKey, k -> new TreeSet<>(LEADER_ORDER))
                                 .add(new RangeLeader(storeId, rangeDescriptor));
                         }
                         default -> {

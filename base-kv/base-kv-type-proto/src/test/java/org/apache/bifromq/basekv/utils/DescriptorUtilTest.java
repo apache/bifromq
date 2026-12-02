@@ -805,6 +805,90 @@ public class DescriptorUtilTest {
     }
 
     @Test
+    public void getEffectiveRoutePrefersFresherLeaderOfSameRange() {
+        KVRangeId id = KVRangeId.newBuilder().setEpoch(1).setId(1).build();
+        Boundary boundary = Boundary.newBuilder()
+            .setStartKey(ByteString.copyFromUtf8("a"))
+            .setEndKey(ByteString.copyFromUtf8("m"))
+            .build();
+        // stale leader view: lower committed config version
+        KVRangeDescriptor stale = KVRangeDescriptor.newBuilder()
+            .setId(id)
+            .setRole(RaftNodeStatus.Leader)
+            .setState(Normal)
+            .setBoundary(boundary)
+            .setVer(1)
+            .setHlc(200)
+            .build();
+        // fresh leader view: higher committed config version
+        KVRangeDescriptor fresh = KVRangeDescriptor.newBuilder()
+            .setId(id)
+            .setRole(RaftNodeStatus.Leader)
+            .setState(Normal)
+            .setBoundary(boundary)
+            .setVer(2)
+            .setHlc(100)
+            .build();
+        KVRangeStoreDescriptor staleStore = KVRangeStoreDescriptor.newBuilder()
+            .setId("store2")
+            .addRanges(stale)
+            .build();
+        KVRangeStoreDescriptor freshStore = KVRangeStoreDescriptor.newBuilder()
+            .setId("store1")
+            .addRanges(fresh)
+            .build();
+
+        for (Set<KVRangeStoreDescriptor> landscape : List.of(
+            Set.of(staleStore, freshStore), Set.of(freshStore, staleStore))) {
+            NavigableMap<Boundary, RangeLeader> routeMap =
+                DescriptorUtil.getEffectiveRoute(new EffectiveEpoch(1, landscape)).leaderRanges();
+            assertEquals(routeMap.size(), 1);
+            assertEquals(routeMap.firstEntry().getValue().storeId(), "store1");
+        }
+    }
+
+    @Test
+    public void getEffectiveRoutePrefersLatestReportedLeaderOnVerTie() {
+        KVRangeId id = KVRangeId.newBuilder().setEpoch(1).setId(1).build();
+        Boundary boundary = Boundary.newBuilder()
+            .setStartKey(ByteString.copyFromUtf8("a"))
+            .setEndKey(ByteString.copyFromUtf8("m"))
+            .build();
+        KVRangeDescriptor stale = KVRangeDescriptor.newBuilder()
+            .setId(id)
+            .setRole(RaftNodeStatus.Leader)
+            .setState(Normal)
+            .setBoundary(boundary)
+            .setVer(1)
+            .setHlc(100)
+            .build();
+        KVRangeDescriptor fresh = KVRangeDescriptor.newBuilder()
+            .setId(id)
+            .setRole(RaftNodeStatus.Leader)
+            .setState(Normal)
+            .setBoundary(boundary)
+            .setVer(1)
+            .setHlc(200)
+            .build();
+        KVRangeStoreDescriptor staleStore = KVRangeStoreDescriptor.newBuilder()
+            .setId("store1")
+            .addRanges(stale)
+            .build();
+        KVRangeStoreDescriptor freshStore = KVRangeStoreDescriptor.newBuilder()
+            .setId("store2")
+            .addRanges(fresh)
+            .build();
+
+        for (Set<KVRangeStoreDescriptor> landscape : List.of(
+            Set.of(staleStore, freshStore), Set.of(freshStore, staleStore))) {
+            NavigableMap<Boundary, RangeLeader> routeMap =
+                DescriptorUtil.getEffectiveRoute(new EffectiveEpoch(1, landscape)).leaderRanges();
+            assertEquals(routeMap.size(), 1);
+            assertEquals(routeMap.firstEntry().getValue().storeId(), "store2");
+        }
+    }
+
+    @Test
     public void getEffectiveEpochOldestSelectionWithMixedStores() {
         // store1 has epoch 2, store2 has epoch 3; no epoch 1 present => pick epoch 2
         KVRangeId id2 = KVRangeId.newBuilder().setEpoch(2).setId(1).build();

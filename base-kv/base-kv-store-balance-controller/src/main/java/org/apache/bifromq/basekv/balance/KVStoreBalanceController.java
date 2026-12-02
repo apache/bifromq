@@ -52,6 +52,7 @@ import org.apache.bifromq.basekv.balance.command.RangeCommand;
 import org.apache.bifromq.basekv.balance.command.RecoveryCommand;
 import org.apache.bifromq.basekv.balance.command.SplitCommand;
 import org.apache.bifromq.basekv.balance.command.TransferLeadershipCommand;
+import org.apache.bifromq.basekv.balance.impl.GapBootstrapBalancer;
 import org.apache.bifromq.basekv.balance.impl.RangeBootstrapBalancer;
 import org.apache.bifromq.basekv.balance.impl.RedundantRangeRemovalBalancer;
 import org.apache.bifromq.basekv.balance.impl.UnreachableReplicaRemovalBalancer;
@@ -124,6 +125,7 @@ public class KVStoreBalanceController {
         this.customBalancerFactories = Lists.newArrayList(factories);
         this.builtinBalancerFactories = Lists.newArrayList(
             new RangeBootstrapBalancerFactory(bootstrapDelay),
+            new GapBootstrapBalancerFactory(bootstrapDelay),
             new RedundantRangeRemovalBalancerFactory(zombieProbeDelay),
             new UnreachableReplicaRemovalBalancerFactory(zombieProbeDelay));
         this.statesProposal = metaService.balancerStatesProposal(storeClient.clusterId());
@@ -154,6 +156,7 @@ public class KVStoreBalanceController {
                 StoreBalancer balancer = factory.newBalancer(storeClient.clusterId(), localStoreId);
                 log.info("Create balancer[{}] from factory: {}", balancer.getClass().getName(), balancerFactoryFQN);
                 if (balancer instanceof RangeBootstrapBalancer
+                    || balancer instanceof GapBootstrapBalancer
                     || balancer instanceof RedundantRangeRemovalBalancer
                     || balancer instanceof UnreachableReplicaRemovalBalancer) {
                     log.warn("Builtin balancer[{}] should not be created from custom balancer factory",

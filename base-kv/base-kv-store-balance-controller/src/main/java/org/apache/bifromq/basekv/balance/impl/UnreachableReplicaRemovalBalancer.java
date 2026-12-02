@@ -49,6 +49,7 @@ import org.apache.bifromq.basekv.utils.KVRangeIdUtil;
  * "probing" state for a specified duration and is no longer present in its hosting store.
  */
 public final class UnreachableReplicaRemovalBalancer extends StoreBalancer {
+    private static final Duration ABSENT_STORE_GRACE = Duration.ofMinutes(5);
     private final Supplier<Long> millisSource;
     private final Duration suspicionDuration;
     // A map to track when a replica was last considered unhealthy
@@ -151,8 +152,7 @@ public final class UnreachableReplicaRemovalBalancer extends StoreBalancer {
                 String replicaId = entry.getKey();
                 long suspicionTime = entry.getValue();
                 Set<String> unhealthyReplicas = new HashSet<>();
-                if (Duration.ofMillis(currentTime - suspicionTime).compareTo(suspicionDuration) > 0
-                    && isMissingInStore(rangeId, replicaId, storeDescriptors)) {
+                if (isUnreachable(rangeId, replicaId, currentTime - suspicionTime, storeDescriptors)) {
                     unhealthyReplicas.add(replicaId);
                 }
                 KVRangeDescriptor rangeDescriptor = storeDescriptors.get(localStoreId).get(rangeId);
@@ -185,8 +185,16 @@ public final class UnreachableReplicaRemovalBalancer extends StoreBalancer {
         return descriptorMap;
     }
 
-    private boolean isMissingInStore(KVRangeId rangeId, String storeId,
-                                     Map<String, Map<KVRangeId, KVRangeDescriptor>> descriptorMap) {
-        return descriptorMap.containsKey(storeId) && !descriptorMap.get(storeId).containsKey(rangeId);
+    private boolean isUnreachable(KVRangeId rangeId, String storeId, long suspiciousMillis,
+                                  Map<String, Map<KVRangeId, KVRangeDescriptor>> descriptorMap) {
+        Map<KVRangeId, KVRangeDescriptor> hosted = descriptorMap.get(storeId);
+        if (hosted == null) {
+            // The store descriptor has disappeared from the landscape. Allow a longer grace period before
+            // removing it, to avoid removing a store that is restarting or briefly partitioned.
+            return Duration.ofMillis(suspiciousMillis).compareTo(ABSENT_STORE_GRACE) > 0;
+        }
+        // The store is present but no longer hosts the range; keep it otherwise to avoid removing
+        // a replica that is simply slow to catch up.
+        return Duration.ofMillis(suspiciousMillis).compareTo(suspicionDuration) > 0 && !hosted.containsKey(rangeId);
     }
 }

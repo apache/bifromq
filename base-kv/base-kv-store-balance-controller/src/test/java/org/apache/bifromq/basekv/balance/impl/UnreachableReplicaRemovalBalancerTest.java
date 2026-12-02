@@ -250,6 +250,68 @@ public class UnreachableReplicaRemovalBalancerTest {
         assertSame(balancer.balance().type(), BalanceResultType.NoNeedBalance);
     }
 
+    @Test
+    public void noRemovalWhenPeerStoreDisappearsBriefly() {
+        KVRangeStoreDescriptor localStoreDescriptor = createStoreDescriptor(
+            localStoreId,
+            createRangeDescriptor(rangeId, RaftNodeStatus.Leader,
+                Map.of(localStoreId, RaftNodeSyncState.Replicating, peerStoreId, RaftNodeSyncState.Probing),
+                Set.of(localStoreId, peerStoreId), Set.of())
+        );
+        when(mockTimeSource.get()).thenReturn(System.currentTimeMillis());
+
+        // peer store descriptor has already been removed from the landscape
+        balancer.update(Set.of(localStoreDescriptor));
+
+        when(mockTimeSource.get()).thenReturn(System.currentTimeMillis() + 16000);
+
+        assertSame(balancer.balance().type(), BalanceResultType.NoNeedBalance);
+    }
+
+    @Test
+    public void removesReplicaWhenPeerStoreGoneBeyondGrace() {
+        KVRangeStoreDescriptor localStoreDescriptor = createStoreDescriptor(
+            localStoreId,
+            createRangeDescriptor(rangeId, RaftNodeStatus.Leader,
+                Map.of(localStoreId, RaftNodeSyncState.Replicating, peerStoreId, RaftNodeSyncState.Probing),
+                Set.of(localStoreId, peerStoreId), Set.of())
+        );
+        when(mockTimeSource.get()).thenReturn(System.currentTimeMillis());
+
+        balancer.update(Set.of(localStoreDescriptor));
+
+        when(mockTimeSource.get()).thenReturn(System.currentTimeMillis()
+            + Duration.ofMinutes(5).toMillis() + 16000);
+
+        BalanceResult result = balancer.balance();
+        ChangeConfigCommand command = (ChangeConfigCommand) ((BalanceNow<?>) result).command;
+        assertEquals(localStoreId, command.getToStore());
+        assertEquals(rangeId, command.getKvRangeId());
+        assertFalse(command.getVoters().contains(peerStoreId));
+    }
+
+    @Test
+    public void noRemovalWhenPeerStoreStillHostsRange() {
+        KVRangeStoreDescriptor localStoreDescriptor = createStoreDescriptor(
+            localStoreId,
+            createRangeDescriptor(rangeId, RaftNodeStatus.Leader,
+                Map.of(localStoreId, RaftNodeSyncState.Replicating, peerStoreId, RaftNodeSyncState.Probing),
+                Set.of(localStoreId, peerStoreId), Set.of())
+        );
+        KVRangeStoreDescriptor peerStoreDescriptor = createStoreDescriptor(
+            peerStoreId,
+            createRangeDescriptor(rangeId, RaftNodeStatus.Follower, Map.of(),
+                Set.of(localStoreId, peerStoreId), Set.of())
+        );
+        when(mockTimeSource.get()).thenReturn(System.currentTimeMillis());
+
+        balancer.update(Set.of(localStoreDescriptor, peerStoreDescriptor));
+
+        when(mockTimeSource.get()).thenReturn(System.currentTimeMillis() + 16000);
+
+        assertSame(balancer.balance().type(), BalanceResultType.NoNeedBalance);
+    }
+
     private KVRangeStoreDescriptor createStoreDescriptor(String storeId, KVRangeDescriptor... rangeDescriptors) {
         return KVRangeStoreDescriptor.newBuilder()
             .setId(storeId)

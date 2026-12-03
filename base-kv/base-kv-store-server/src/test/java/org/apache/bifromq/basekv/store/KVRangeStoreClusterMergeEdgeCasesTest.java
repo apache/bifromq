@@ -625,6 +625,159 @@ public class KVRangeStoreClusterMergeEdgeCasesTest extends KVRangeStoreClusterTe
         });
     }
 
+    @Cluster(mergeTimeoutSec = 30)
+    @Test(groups = "integration")
+    public void mergeContinuesWhenLeaderLostBeforeFollowersMigrate() {
+        KVRangeId gid = cluster.genesisKVRangeId();
+        String leader = cluster.bootstrapStore();
+        cluster.awaitKVRangeReady(leader, gid);
+        cluster.split(leader, cluster.kvRangeSetting(gid).ver, gid,
+            copyFromUtf8("m")).toCompletableFuture().join();
+        await().until(() -> cluster.allKVRangeIds().size() == 2);
+        KVRangeConfig r0 = cluster.kvRangeSetting(cluster.allKVRangeIds().get(0));
+        KVRangeConfig r1 = cluster.kvRangeSetting(cluster.allKVRangeIds().get(1));
+        AtomicReference<KVRangeConfig> merger;
+        AtomicReference<KVRangeConfig> mergee;
+        if (r0.boundary.hasEndKey()
+            && BoundaryUtil.compare(r0.boundary.getEndKey(), r1.boundary.getStartKey()) <= 0) {
+            merger = new AtomicReference<>(r0);
+            mergee = new AtomicReference<>(r1);
+        } else {
+            merger = new AtomicReference<>(r1);
+            mergee = new AtomicReference<>(r0);
+        }
+
+        while (!merger.get().leader.equals(mergee.get().leader)) {
+            cluster.awaitKVRangeReady(mergee.get().leader, mergee.get().id);
+            try {
+                await().ignoreExceptions().atMost(Duration.ofSeconds(5))
+                    .until(() -> {
+                        cluster.transferLeader(mergee.get().leader, mergee.get().ver, mergee.get().id,
+                                merger.get().leader)
+                            .toCompletableFuture().join();
+                        return cluster.kvRangeSetting(mergee.get().id).leader.equals(merger.get().leader);
+                    });
+                break;
+            } catch (Throwable t) {
+                merger.set(cluster.kvRangeSetting(cluster.allKVRangeIds().get(0)));
+                mergee.set(cluster.kvRangeSetting(cluster.allKVRangeIds().get(1)));
+            }
+        }
+
+        // every store hosts a ready replica of both ranges, so each follower migrates from its local mergee replica
+        cluster.awaitAllKVRangeReady(merger.get().id, 0, 120);
+        cluster.awaitAllKVRangeReady(mergee.get().id, 0, 120);
+        cluster.awaitKVRangeStateOnAllStores(merger.get().id, State.StateType.Normal, 120);
+
+        KVRangeConfig mBefore = cluster.kvRangeSetting(merger.get().id);
+        KVRangeConfig meBefore = cluster.kvRangeSetting(mergee.get().id);
+        String mergerLeader = mBefore.leader;
+        Set<String> followers = new HashSet<>(cluster.allStoreIds());
+        followers.remove(mergerLeader);
+        Boundary expected = BoundaryUtil.combine(mBefore.boundary, meBefore.boundary);
+
+        // the followers' data-merge requests are held back until every mergee replica has turned into Merged
+        KVRangeStoreTestCluster.HoldHandle heldRequests = cluster.holdIf(m ->
+            m.getPayload().hasDataMergeRequest()
+                && m.getPayload().getRangeId().equals(mergee.get().id)
+                && !m.getFrom().equals(mergerLeader));
+        try {
+            // the leader completes the merge alone and is lost before the followers start migrating
+            cluster.merge(mergerLeader, mBefore.ver, mBefore.id, meBefore.id)
+                .toCompletableFuture().join();
+            cluster.shutdownStore(mergerLeader);
+            cluster.awaitKVRangeStateOnAllStores(mergee.get().id, State.StateType.Merged, 60);
+        } finally {
+            heldRequests.releaseAll();
+        }
+
+        // the surviving replicas must complete the merge from the Merged mergee instead of giving up their data
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+            for (String sid : followers) {
+                KVRangeDescriptor rd = cluster.getKVRange(sid, merger.get().id);
+                assertTrue(rd != null, String.format("merger replica missing on store %s", sid));
+                assertEquals(rd.getState(), State.StateType.Normal);
+                assertEquals(rd.getBoundary(), expected);
+            }
+            assertTrue(followers.contains(cluster.leaderOf(merger.get().id)),
+                "merger has no leader among the survivors");
+        });
+    }
+
+    @Test(groups = "integration")
+    public void laggingFollowerFailsOverToAnotherMergeeReplica() {
+        KVRangeId gid = cluster.genesisKVRangeId();
+        String leader = cluster.bootstrapStore();
+        cluster.awaitKVRangeReady(leader, gid);
+        cluster.split(leader, cluster.kvRangeSetting(gid).ver, gid,
+            copyFromUtf8("m")).toCompletableFuture().join();
+        await().until(() -> cluster.allKVRangeIds().size() == 2);
+        KVRangeConfig r0 = cluster.kvRangeSetting(cluster.allKVRangeIds().get(0));
+        KVRangeConfig r1 = cluster.kvRangeSetting(cluster.allKVRangeIds().get(1));
+        AtomicReference<KVRangeConfig> merger;
+        AtomicReference<KVRangeConfig> mergee;
+        if (r0.boundary.hasEndKey()
+            && BoundaryUtil.compare(r0.boundary.getEndKey(), r1.boundary.getStartKey()) <= 0) {
+            merger = new AtomicReference<>(r0);
+            mergee = new AtomicReference<>(r1);
+        } else {
+            merger = new AtomicReference<>(r1);
+            mergee = new AtomicReference<>(r0);
+        }
+
+        while (!merger.get().leader.equals(mergee.get().leader)) {
+            cluster.awaitKVRangeReady(mergee.get().leader, mergee.get().id);
+            try {
+                await().ignoreExceptions().atMost(Duration.ofSeconds(5))
+                    .until(() -> {
+                        cluster.transferLeader(mergee.get().leader, mergee.get().ver, mergee.get().id,
+                                merger.get().leader)
+                            .toCompletableFuture().join();
+                        return cluster.kvRangeSetting(mergee.get().id).leader.equals(merger.get().leader);
+                    });
+                break;
+            } catch (Throwable t) {
+                merger.set(cluster.kvRangeSetting(cluster.allKVRangeIds().get(0)));
+                mergee.set(cluster.kvRangeSetting(cluster.allKVRangeIds().get(1)));
+            }
+        }
+
+        cluster.awaitAllKVRangeReady(merger.get().id, 0, 120);
+        cluster.awaitAllKVRangeReady(mergee.get().id, 0, 120);
+        cluster.awaitKVRangeStateOnAllStores(merger.get().id, State.StateType.Normal, 120);
+
+        KVRangeConfig mBefore = cluster.kvRangeSetting(merger.get().id);
+        KVRangeConfig meBefore = cluster.kvRangeSetting(mergee.get().id);
+        String mergerLeader = mBefore.leader;
+        Set<String> followers = new HashSet<>(cluster.allStoreIds());
+        followers.remove(mergerLeader);
+        Boundary expected = BoundaryUtil.combine(mBefore.boundary, meBefore.boundary);
+
+        try (AutoCloseable delayFollowersDataMergeRequest = cluster.delayIf(m ->
+            m.getPayload().hasDataMergeRequest()
+                && m.getPayload().getRangeId().equals(mergee.get().id)
+                && !m.getFrom().equals(mergerLeader), 3000)) {
+            // the leader completes the merge alone and is lost; the followers' first request reaches the mergee
+            // only after their receiver has already timed out, so they have to fail over to another mergee replica
+            cluster.merge(mergerLeader, mBefore.ver, mBefore.id, meBefore.id)
+                .toCompletableFuture().join();
+            cluster.shutdownStore(mergerLeader);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+            for (String sid : followers) {
+                KVRangeDescriptor rd = cluster.getKVRange(sid, merger.get().id);
+                assertTrue(rd != null, String.format("merger replica missing on store %s", sid));
+                assertEquals(rd.getState(), State.StateType.Normal);
+                assertEquals(rd.getBoundary(), expected);
+            }
+            assertTrue(followers.contains(cluster.leaderOf(merger.get().id)),
+                "merger has no leader among the survivors");
+        });
+    }
+
     @Test(groups = "integration")
     public void oneFollowerCompletesLeaderAndOtherReset() {
         KVRangeId gid = cluster.genesisKVRangeId();

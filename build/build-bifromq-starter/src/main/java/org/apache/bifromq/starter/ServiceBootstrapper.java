@@ -20,9 +20,25 @@
 package org.apache.bifromq.starter;
 
 import com.google.inject.Inject;
+import com.google.inject.Key;
+import com.google.inject.name.Names;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.bifromq.apiserver.IAPIServer;
+import org.apache.bifromq.basekv.client.IBaseKVStoreClient;
+import org.apache.bifromq.basekv.metaservice.IBaseKVMetaService;
+import org.apache.bifromq.basekv.proto.KVRangeDescriptor;
+import org.apache.bifromq.basekv.proto.KVRangeStoreDescriptor;
+import org.apache.bifromq.basekv.raft.proto.RaftNodeStatus;
+import org.apache.bifromq.basekv.raft.proto.RaftNodeSyncState;
+import org.apache.bifromq.basekv.store.proto.ReplyCode;
+import org.apache.bifromq.basekv.store.proto.TransferLeadershipRequest;
 import org.apache.bifromq.baserpc.server.IRPCServer;
 import org.apache.bifromq.baserpc.server.RPCServerBuilder;
 import org.apache.bifromq.dist.server.IDistServer;
@@ -93,7 +109,8 @@ class ServiceBootstrapper {
                 inboxStoreOpt,
                 retainServerOpt,
                 retainStoreOpt,
-                sessionDictServerOpt);
+                sessionDictServerOpt,
+                serviceInjector);
         } else {
             return new BootstrappedServices(
                 null,
@@ -105,13 +122,15 @@ class ServiceBootstrapper {
                 inboxStoreOpt,
                 retainServerOpt,
                 retainStoreOpt,
-                sessionDictServerOpt);
+                sessionDictServerOpt,
+                serviceInjector);
         }
     }
 
 
     static class BootstrappedServices {
         private final IRPCServer rpcServer;
+        private final ServiceInjector serviceInjector;
         private final Optional<IAPIServer> apiServerOpt;
         private final Optional<IMQTTBroker> mqttBrokerOpt;
 
@@ -132,8 +151,10 @@ class ServiceBootstrapper {
                                      Optional<IInboxStore> inboxStoreOpt,
                                      Optional<IRetainServer> retainServerOpt,
                                      Optional<IRetainStore> retainStoreOpt,
-                                     Optional<ISessionDictServer> sessionDictServerOpt) {
+                                     Optional<ISessionDictServer> sessionDictServerOpt,
+                                     ServiceInjector serviceInjector) {
             this.rpcServer = rpcServer;
+            this.serviceInjector = serviceInjector;
             this.apiServerOpt = apiServerOpt;
             this.mqttBrokerOpt = mqttBrokerOpt;
             this.distServerOpt = distServerOpt;
@@ -158,6 +179,7 @@ class ServiceBootstrapper {
             mqttBrokerOpt.ifPresent(IMQTTBroker::close);
             apiServerOpt.ifPresent(IAPIServer::close);
             if (rpcServer != null) {
+                transferLocalLeadership();
                 log.info("Stop RPC server");
                 rpcServer.shutdown();
             }
@@ -168,6 +190,78 @@ class ServiceBootstrapper {
             retainServerOpt.ifPresent(IRetainServer::close);
             retainStoreOpt.ifPresent(IRetainStore::close);
             sessionDictServerOpt.ifPresent(ISessionDictServer::close);
+        }
+
+        private void transferLocalLeadership() {
+            List<CompletableFuture<Void>> transfers = new ArrayList<>();
+            distWorkerOpt.ifPresent(worker -> transferLeadership("distWorkerClient", worker::id, transfers));
+            inboxStoreOpt.ifPresent(store -> transferLeadership("inboxStoreClient", store::id, transfers));
+            retainStoreOpt.ifPresent(store -> transferLeadership("retainStoreClient", store::id, transfers));
+            CompletableFuture.allOf(transfers.toArray(CompletableFuture[]::new)).join();
+        }
+
+        private void transferLeadership(String clientName, Supplier<String> localStoreId,
+                                        List<CompletableFuture<Void>> transfers) {
+            try {
+                String storeId = localStoreId.get();
+                IBaseKVStoreClient client =
+                    serviceInjector.getInstance(Key.get(IBaseKVStoreClient.class, Names.named(clientName)));
+                var observer = serviceInjector.getInstance(IBaseKVMetaService.class)
+                    .landscapeObserver(client.clusterId());
+                Map<String, KVRangeStoreDescriptor> landscape;
+                try {
+                    // Fixed 300 ms landscape deadline; could be made configurable if valid snapshots miss it.
+                    landscape = observer.landscape().firstElement().timeout(300, TimeUnit.MILLISECONDS)
+                        .blockingGet(Map.of());
+                } finally {
+                    observer.stop();
+                }
+                KVRangeStoreDescriptor local = landscape.get(storeId);
+                if (local == null) {
+                    return;
+                }
+                for (KVRangeDescriptor range : local.getRangesList()) {
+                    if (range.getRole() != RaftNodeStatus.Leader) {
+                        continue;
+                    }
+                    range.getConfig().getVotersList().stream()
+                        .filter(voter -> !voter.equals(storeId))
+                        .filter(voter -> range.getSyncStateMap().get(voter) == RaftNodeSyncState.Replicating)
+                        .filter(voter -> isReadyFollower(landscape.get(voter), range))
+                        .findFirst()
+                        .ifPresent(voter -> transfers.add(transferRange(client, storeId, range, voter)));
+                }
+            } catch (RuntimeException e) {
+                log.warn("Unable to prepare leadership transfer for {}", clientName, e);
+            }
+        }
+
+        private boolean isReadyFollower(KVRangeStoreDescriptor store, KVRangeDescriptor leader) {
+            return store != null && store.getRangesList().stream().anyMatch(replica ->
+                replica.getId().equals(leader.getId()) && replica.getVer() == leader.getVer()
+                    && replica.getRole() == RaftNodeStatus.Follower && replica.getReadyForQuery());
+        }
+
+        private CompletableFuture<Void> transferRange(IBaseKVStoreClient client, String storeId,
+                                                      KVRangeDescriptor range, String voter) {
+            TransferLeadershipRequest request = TransferLeadershipRequest.newBuilder()
+                .setReqId(System.nanoTime()).setVer(range.getVer()).setKvRangeId(range.getId())
+                .setNewLeaderStore(voter).build();
+            // Fixed 3 s transfer deadline; could be made configurable if caught-up voters need longer.
+            return client.transferLeadership(storeId, request).orTimeout(3, TimeUnit.SECONDS)
+                .handle((reply, error) -> {
+                    if (error != null) {
+                        log.warn("Leadership transfer failed for cluster {} range {} to {}",
+                            client.clusterId(), range.getId(), voter, error);
+                    } else if (reply.getCode() != ReplyCode.Ok) {
+                        log.warn("Leadership transfer declined for cluster {} range {} to {}: {}",
+                            client.clusterId(), range.getId(), voter, reply.getCode());
+                    } else {
+                        log.info("Transferred leadership for cluster {} range {} to {}",
+                            client.clusterId(), range.getId(), voter);
+                    }
+                    return null;
+                });
         }
     }
 }

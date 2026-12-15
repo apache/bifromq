@@ -22,6 +22,7 @@ package org.apache.bifromq.dist.worker.schema;
 import static com.google.protobuf.ByteString.copyFromUtf8;
 import static com.google.protobuf.UnsafeByteOperations.unsafeWrap;
 import static org.apache.bifromq.dist.worker.schema.KVSchemaConstants.EMPTY_LEVEL_BYTE;
+import static org.apache.bifromq.dist.worker.schema.KVSchemaConstants.EXTENDED_LENGTH;
 import static org.apache.bifromq.dist.worker.schema.KVSchemaConstants.FLAG_NORMAL_VAL;
 import static org.apache.bifromq.dist.worker.schema.KVSchemaConstants.FLAG_ORDERED_VAL;
 import static org.apache.bifromq.dist.worker.schema.KVSchemaConstants.FLAG_UNORDERED_VAL;
@@ -29,6 +30,7 @@ import static org.apache.bifromq.dist.worker.schema.KVSchemaConstants.MAX_RECEIV
 import static org.apache.bifromq.dist.worker.schema.KVSchemaConstants.SCHEMA_VER;
 import static org.apache.bifromq.dist.worker.schema.KVSchemaConstants.SEPARATOR_BYTE;
 import static org.apache.bifromq.dist.worker.schema.cache.RouteDetailCache.receiverBytesLen;
+import static org.apache.bifromq.dist.worker.schema.cache.RouteDetailCache.receiverStartIndex;
 import static org.apache.bifromq.dist.worker.schema.cache.RouteDetailCache.tenantIdLen;
 import static org.apache.bifromq.dist.worker.schema.cache.RouteGroupCache.get;
 import static org.apache.bifromq.util.BSUtil.toByteString;
@@ -65,10 +67,8 @@ public class KVSchemaUtil {
     }
 
     public static byte parseFlag(ByteString routeKey) {
-        short receiverBytesLen = receiverBytesLen(routeKey);
-        int receiverBytesStartIdx = routeKey.size() - Short.BYTES - receiverBytesLen;
-        int flagByteIdx = receiverBytesStartIdx - 1;
-        return routeKey.byteAt(flagByteIdx);
+        int start = receiverStartIndex(routeKey, receiverBytesLen(routeKey));
+        return routeKey.byteAt(start - 1);
     }
 
     public static Matching buildMatchRoute(ByteString routeKey, ByteString routeValue) {
@@ -123,7 +123,10 @@ public class KVSchemaUtil {
 
     private static ByteString toReceiverBytes(String receiver) {
         ByteString b = copyFromUtf8(receiver);
-        return b.concat(toByteString((short) b.size()));
+        int length = b.size();
+        ByteString suffix = length <= 0xFFFF
+            ? toByteString((short) length) : toByteString(length).concat(EXTENDED_LENGTH);
+        return b.concat(suffix);
     }
 
     private static byte bucket(String receiver) {

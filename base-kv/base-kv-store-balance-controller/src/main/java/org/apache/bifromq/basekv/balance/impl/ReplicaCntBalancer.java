@@ -203,17 +203,6 @@ public class ReplicaCntBalancer extends RuleBasedPlacementBalancer {
                         learners.clear();
                         learners.addAll(newLearners);
                     }
-                    List<String> candidates = landscape.entrySet().stream()
-                        .filter(e -> !learners.contains(e.getKey()) && !voters.contains(e.getKey()))
-                        .sorted(Comparator.comparingInt(e -> e.getValue().getRangesCount()))
-                        .map(Map.Entry::getKey)
-                        .toList();
-                    for (String s : candidates) {
-                        voters.add(s);
-                        if (voters.size() == targetVoters) {
-                            break;
-                        }
-                    }
                 } else { // voters.size() > targetVoters
                     List<String> overloaded = landscape.entrySet().stream()
                         .sorted((a, b) -> b.getValue().getRangesCount() - a.getValue().getRangesCount())

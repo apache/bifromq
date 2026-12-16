@@ -21,6 +21,7 @@ package org.apache.bifromq.inbox.store.schema;
 
 import static com.google.protobuf.UnsafeByteOperations.unsafeWrap;
 import static org.apache.bifromq.util.BSUtil.toByteString;
+import static org.apache.bifromq.util.BSUtil.toInt;
 import static org.apache.bifromq.util.BSUtil.toShort;
 
 import com.google.protobuf.ByteString;
@@ -35,6 +36,11 @@ public class KVSchemaUtil {
     private static final ByteString QOS0_QUEUE_SIGN = ByteString.copyFrom(new byte[] {0x00});
     private static final ByteString SEND_BUFFER_SIGN = ByteString.copyFrom(new byte[] {0x01});
 
+    // The two-byte length before the inbox ID is FF FF for 65,535 bytes.
+    // Valid UTF-8 never contains FF, so a third FF cannot be the first byte of the ID.
+    // For longer IDs, write FF FF FF followed by the four-byte length and the UTF-8 ID.
+    private static final ByteString EXTENDED_LENGTH =
+        ByteString.copyFrom(new byte[] {(byte) 0xFF, (byte) 0xFF, (byte) 0xFF});
     private static final int MAX_BUCKETS = 0xFF; // 256
 
     public static ByteString tenantBeginKeyPrefix(String tenantId) {
@@ -71,9 +77,10 @@ public class KVSchemaUtil {
     public static ByteString inboxStartKeyPrefix(String tenantId, String inboxId) {
         // inboxStartKeyPrefix: <TENANT_BEGIN_KEY_PREFIX><BUCKET_BYTE><inboxIdLength><inboxId>
         ByteString inboxIdBS = unsafeWrap(inboxId.getBytes(StandardCharsets.UTF_8));
-        return inboxBucketStartKeyPrefix(tenantId, inboxId)
-            .concat(toByteString((short) inboxIdBS.size()))
-            .concat(inboxIdBS);
+        int length = inboxIdBS.size();
+        ByteString prefix = length <= 0xFFFF
+            ? toByteString((short) length) : EXTENDED_LENGTH.concat(toByteString(length));
+        return inboxBucketStartKeyPrefix(tenantId, inboxId).concat(prefix).concat(inboxIdBS);
     }
 
     private static byte bucket(String inboxId) {
@@ -81,40 +88,44 @@ public class KVSchemaUtil {
         return (byte) ((hash ^ (hash >>> 16)) & MAX_BUCKETS);
     }
 
-    private static short inboxIdLength(ByteString key, int tenantPrefixLength) {
-        return toShort(key.substring(tenantPrefixLength + 1, tenantPrefixLength + 1 + Short.BYTES));
-    }
-
-    private static int inboxStartKeyPrefixLength(ByteString inboxStoreKey) {
-        // inboxStartKeyPrefix: <TENANT_BEGIN_KEY_PREFIX><BUCKET_BYTE><inboxIdLength><inboxId>
-        int tenantPrefixLength = tenantBeginKeyPrefixLength(inboxStoreKey);
-        short inboxIdLen = inboxIdLength(inboxStoreKey, tenantPrefixLength);
-        return tenantPrefixLength + 1 + Short.BYTES + inboxIdLen;
-    }
-
     public static ByteString inboxInstanceStartKey(String tenantId, String inboxId, long incarnation) {
         // inboxInstanceStartKeyPrefix: <INBOX_START_KEY_PREFIX><incarnation>
         return inboxStartKeyPrefix(tenantId, inboxId).concat(toByteString(incarnation));
     }
 
-    private static int inboxInstanceStartKeyPrefixLength(ByteString inboxStoreKey) {
-        // inboxInstanceStartKeyPrefix: <INBOX_START_KEY_PREFIX><incarnation>
-        return inboxStartKeyPrefixLength(inboxStoreKey) + Long.BYTES;
-    }
-
-    public static boolean isInboxInstanceStartKey(ByteString inboxStoreKey) {
-        return inboxStoreKey.size() == inboxInstanceStartKeyPrefixLength(inboxStoreKey);
-    }
-
-    public static boolean isInboxInstanceKey(ByteString inboxStoreKey) {
-        if (inboxStoreKey.size() > SCHEMA_VER.size() + Short.BYTES) {
-            int tenantBeginKeyPrefixLength = tenantBeginKeyPrefixLength(inboxStoreKey);
-            if (inboxStoreKey.size() > tenantBeginKeyPrefixLength + 1 + Short.BYTES) {
-                int inboxStartKeyPrefixLength = inboxStartKeyPrefixLength(inboxStoreKey);
-                return inboxStoreKey.size() >= inboxStartKeyPrefixLength + Long.BYTES;
+    private static int inboxInstanceStartKeyPrefixLength(ByteString key, int offset) {
+        int idStart = offset + Short.BYTES;
+        int length = Short.toUnsignedInt(toShort(key.substring(offset, idStart)));
+        if (length == 0xFFFF && key.byteAt(idStart) == (byte) 0xFF) {
+            int lengthStart = offset + EXTENDED_LENGTH.size();
+            idStart = lengthStart + Integer.BYTES;
+            length = toInt(key.substring(lengthStart, idStart));
+            if (length <= 0xFFFF || length > key.size() - idStart - Long.BYTES) {
+                return -1;
             }
         }
-        return false;
+        return idStart + length + Long.BYTES;
+    }
+
+    public static boolean isInboxInstanceStartKey(ByteString key) {
+        return instancePrefixLengthIfPresent(key) == key.size();
+    }
+
+    public static boolean isInboxInstanceKey(ByteString key) {
+        return instancePrefixLengthIfPresent(key) >= 0;
+    }
+
+    // GC may start at a range boundary that contains only part of a key.
+    private static int instancePrefixLengthIfPresent(ByteString key) {
+        if (key.size() < SCHEMA_VER.size() + Short.BYTES) {
+            return -1;
+        }
+        int offset = inboxBucketStartKeyPrefixLength(key);
+        if (key.size() - offset < Short.BYTES + Long.BYTES) {
+            return -1;
+        }
+        int prefixLength = inboxInstanceStartKeyPrefixLength(key, offset);
+        return prefixLength <= key.size() ? prefixLength : -1;
     }
 
     public static ByteString parseInboxStartKeyPrefix(ByteString inboxInstanceStartKey) {
@@ -131,8 +142,13 @@ public class KVSchemaUtil {
         return inboxKey.substring(0, inboxBucketStartKeyPrefixLength(inboxKey));
     }
 
+    /**
+     * Extract the instance prefix from a complete inbox instance or message key.
+     * Check partial range boundaries with {@link #isInboxInstanceKey(ByteString)} first.
+     */
     public static ByteString parseInboxInstanceStartKeyPrefix(ByteString inboxKey) {
-        return inboxKey.substring(0, inboxInstanceStartKeyPrefixLength(inboxKey));
+        int offset = inboxBucketStartKeyPrefixLength(inboxKey);
+        return inboxKey.substring(0, inboxInstanceStartKeyPrefixLength(inboxKey, offset));
     }
 
     public static ByteString qos0QueuePrefix(ByteString inboxInstanceStartKey) {

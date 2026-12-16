@@ -29,6 +29,11 @@ public class KVSchemaConstants {
     public static final byte FLAG_ORDERED = 0x03;
     public static final ByteString SEPARATOR_BYTE = ByteString.copyFrom(new byte[] {0x00});
     public static final ByteString EMPTY_LEVEL_BYTE = ByteString.copyFrom(new byte[] {(byte) 0xFF});
+    // The two-byte length after the receiver URL or group name is FF FF for 65,535 bytes.
+    // Valid UTF-8 never contains FF, so the byte immediately before that suffix cannot be FF.
+    // For longer values, append the four-byte length followed by FF FF FF.
+    public static final ByteString EXTENDED_LENGTH =
+        ByteString.copyFrom(new byte[] {(byte) 0xFF, (byte) 0xFF, (byte) 0xFF});
     public static final ByteString FLAG_NORMAL_VAL = ByteString.copyFrom(new byte[] {FLAG_NORMAL});
     public static final ByteString FLAG_UNORDERED_VAL = ByteString.copyFrom(new byte[] {FLAG_UNORDERED});
     public static final ByteString FLAG_ORDERED_VAL = ByteString.copyFrom(new byte[] {FLAG_ORDERED});

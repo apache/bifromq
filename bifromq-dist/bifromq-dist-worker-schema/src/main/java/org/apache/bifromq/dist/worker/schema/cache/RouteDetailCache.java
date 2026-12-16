@@ -19,10 +19,12 @@
 
 package org.apache.bifromq.dist.worker.schema.cache;
 
+import static org.apache.bifromq.dist.worker.schema.KVSchemaConstants.EXTENDED_LENGTH;
 import static org.apache.bifromq.dist.worker.schema.KVSchemaConstants.FLAG_NORMAL;
 import static org.apache.bifromq.dist.worker.schema.KVSchemaConstants.FLAG_ORDERED;
 import static org.apache.bifromq.dist.worker.schema.KVSchemaConstants.FLAG_UNORDERED;
 import static org.apache.bifromq.dist.worker.schema.KVSchemaConstants.SCHEMA_VER;
+import static org.apache.bifromq.util.BSUtil.toInt;
 import static org.apache.bifromq.util.BSUtil.toShort;
 import static org.apache.bifromq.util.TopicConst.DELIMITER;
 import static org.apache.bifromq.util.TopicConst.ORDERED_SHARE;
@@ -57,8 +59,8 @@ public class RouteDetailCache {
             int tenantIdStartIdx = SCHEMA_VER.size() + Short.BYTES;
             int escapedTopicFilterStartIdx = tenantIdStartIdx + tenantIdLen;
             int receiverBytesLen = receiverBytesLen(k);
-            int receiverBytesStartIdx = k.size() - Short.BYTES - receiverBytesLen;
-            int receiverBytesEndIdx = k.size() - Short.BYTES;
+            int receiverBytesStartIdx = receiverStartIndex(k, receiverBytesLen);
+            int receiverBytesEndIdx = receiverBytesStartIdx + receiverBytesLen;
             int flagByteIdx = receiverBytesStartIdx - 1;
             int separatorBytesIdx = flagByteIdx - 1 - 2; // 2 bytes separator
             String receiverInfo = k.substring(receiverBytesStartIdx, receiverBytesEndIdx).toStringUtf8();
@@ -128,8 +130,28 @@ public class RouteDetailCache {
         return toShort(routeKey.substring(SCHEMA_VER.size(), SCHEMA_VER.size() + Short.BYTES));
     }
 
-    public static short receiverBytesLen(ByteString routeKey) {
-        return toShort(routeKey.substring(routeKey.size() - Short.BYTES));
+    /** Return the UTF-8 byte count of the receiver or group, excluding the length suffix. */
+    public static int receiverBytesLen(ByteString routeKey) {
+        int length = Short.toUnsignedInt(toShort(routeKey.substring(routeKey.size() - Short.BYTES)));
+        if (length == 0xFFFF && routeKey.endsWith(EXTENDED_LENGTH)) {
+            int end = routeKey.size() - EXTENDED_LENGTH.size();
+            length = toInt(routeKey.substring(end - Integer.BYTES, end));
+            if (length <= 0xFFFF || length > end - Integer.BYTES) {
+                throw new IllegalArgumentException("Invalid extended receiver length");
+            }
+        }
+        return length;
+    }
+
+    /**
+     * Return the byte offset of the receiver or group in the route key.
+     *
+     * @param routeKey the encoded route key
+     * @param length the UTF-8 byte count returned by {@link #receiverBytesLen(ByteString)} for this key
+     */
+    public static int receiverStartIndex(ByteString routeKey, int length) {
+        int suffixSize = length <= 0xFFFF ? Short.BYTES : Integer.BYTES + EXTENDED_LENGTH.size();
+        return routeKey.size() - suffixSize - length;
     }
 
     static void drainCaches() {

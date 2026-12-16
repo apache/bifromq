@@ -35,16 +35,57 @@ import org.apache.bifromq.dist.rpc.proto.RouteGroup;
 import org.apache.bifromq.dist.worker.schema.cache.GroupMatching;
 import org.apache.bifromq.dist.worker.schema.cache.Matching;
 import org.apache.bifromq.dist.worker.schema.cache.NormalMatching;
+import org.apache.bifromq.dist.worker.schema.cache.RouteDetailCache;
 import org.apache.bifromq.type.MatchInfo;
 import org.apache.bifromq.type.RouteMatcher;
 import org.apache.bifromq.util.BSUtil;
 import org.apache.bifromq.util.TopicUtil;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class KVSchemaUtilTest {
     private static final int MqttBroker = 0;
     private static final int InboxService = 1;
     private static final int RuleEngine = 2;
+
+    @DataProvider
+    public Object[][] receiverLengths() {
+        return new Object[][] {
+                {32767, "7fff"},
+                {32768, "8000"},
+                {65535, "ffff"},
+                {65536, "00010000ffffff"},
+                {70000, "00011170ffffff"}
+        };
+    }
+
+    @Test(dataProvider = "receiverLengths")
+    public void normalReceiverLengthSuffix(int bytes, String lengthHex) {
+        RouteMatcher matcher = TopicUtil.from("a//b");
+        String receiver = toReceiverUrl(InboxService, "r".repeat(bytes - 6), "界");
+        ByteString key = toNormalRouteKey("t", matcher, receiver);
+        ByteString suffix = ByteString.copyFrom(HexFormat.of().parseHex(lengthHex));
+        assertTrue(key.endsWith(ByteString.copyFromUtf8(receiver).concat(suffix)));
+        assertEquals(RouteDetailCache.receiverBytesLen(key), bytes);
+        assertEquals(KVSchemaUtil.parseFlag(key), KVSchemaConstants.FLAG_NORMAL);
+        assertEquals(RouteDetailCache.get(key).receiverUrl(), receiver);
+        assertEquals(RouteDetailCache.get(key).matcher(), matcher);
+    }
+
+    @Test
+    public void sharedRouteGroupLengthBoundary() {
+        for (int bytes : new int[] {65535, 65536}) {
+            String group = "g".repeat(bytes - 3) + "界";
+            for (String prefix : List.of("$share/", "$oshare/")) {
+                RouteMatcher matcher = TopicUtil.from(prefix + group + "/a/b");
+                ByteString key = toGroupRouteKey("t", matcher);
+                byte flag = prefix.equals("$share/")
+                    ? KVSchemaConstants.FLAG_UNORDERED : KVSchemaConstants.FLAG_ORDERED;
+                assertEquals(KVSchemaUtil.parseFlag(key), flag);
+                assertEquals(RouteDetailCache.get(key).matcher(), matcher);
+            }
+        }
+    }
 
     @Test
     public void nonemptyRouteKeysKeepExistingBytes() {

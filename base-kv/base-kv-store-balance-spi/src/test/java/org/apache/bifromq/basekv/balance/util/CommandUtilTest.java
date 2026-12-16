@@ -140,7 +140,7 @@ public class CommandUtilTest {
     }
 
     @Test
-    public void diffByNull() {
+    public void diffBySkipsRangeInConfigChange() {
         NavigableMap<Boundary, ClusterConfig> expected = new TreeMap<>(BoundaryUtil::compare);
         expected.put(boundary(null, "a"),
             ClusterConfig.newBuilder().addVoters("voter1").addLearners("learner1").build());
@@ -159,6 +159,28 @@ public class CommandUtilTest {
             .newBuilder()
             .setId(id1)
             .setConfig(ClusterConfig.newBuilder().addVoters("voter2").build())
+            .build()));
+        ChangeConfigCommand command =
+            (ChangeConfigCommand) diffBy(expected, new EffectiveRoute(id.getEpoch(), current));
+        assertNotNull(command);
+        assertEquals(command.getKvRangeId(), id1);
+        assertEquals(command.getVoters(), Set.of("voter1"));
+    }
+
+    @Test
+    public void diffByNullWhenConfigChangingRangeInvolvedInSplit() {
+        NavigableMap<Boundary, ClusterConfig> expected = new TreeMap<>(BoundaryUtil::compare);
+        expected.put(boundary(null, "a"),
+            ClusterConfig.newBuilder().addVoters("voter1").build());
+        expected.put(boundary("a", null), ClusterConfig.newBuilder().addVoters("voter1").build());
+
+        NavigableMap<Boundary, RangeLeader> current = new TreeMap<>(BoundaryUtil::compare);
+        KVRangeId id = KVRangeIdUtil.generate();
+        current.put(boundary(null, null), new RangeLeader("voter1", KVRangeDescriptor
+            .newBuilder()
+            .setId(id)
+            .setVer(1L)
+            .setConfig(ClusterConfig.newBuilder().addVoters("voter1").addNextVoters("voter2").build())
             .build()));
         assertNull(diffBy(expected, new EffectiveRoute(id.getEpoch(), current)));
     }

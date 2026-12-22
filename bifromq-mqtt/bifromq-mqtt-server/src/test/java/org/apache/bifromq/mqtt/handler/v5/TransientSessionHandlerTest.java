@@ -23,6 +23,7 @@ import static io.netty.handler.codec.mqtt.MqttMessageType.DISCONNECT;
 import static io.netty.handler.codec.mqtt.MqttMessageType.PUBACK;
 import static io.netty.handler.codec.mqtt.MqttMessageType.PUBREC;
 import static io.netty.handler.codec.mqtt.MqttMessageType.PUBREL;
+import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL;
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.TOPIC_ALIAS;
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.TOPIC_ALIAS_MAXIMUM;
 import static org.apache.bifromq.mqtt.handler.MQTTSessionIdUtil.userSessionId;
@@ -90,6 +91,7 @@ import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
 import com.google.protobuf.ByteString;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelHandlerContext;
@@ -567,6 +569,34 @@ public class TransientSessionHandlerTest extends BaseSessionHandlerTest {
         channel.writeInbound(message);
         MqttMessage ackMessage = channel.readOutbound();
         assertEquals(((MqttMessageIdVariableHeader) ackMessage.variableHeader()).messageId(), 123);
+        verifyEvent(MQTT_SESSION_START, PUB_ACKED);
+    }
+
+    @Test
+    public void handleQoS1PubWithMessageExpiryIntervalAboveIntMax() {
+        mockCheckPermission(true);
+        mockDistDist(true);
+        assertTrue(channel.isOpen());
+
+        // 2^31 seconds is a valid Four Byte Integer; Netty decodes it into a negative int
+        MqttProperties props = new MqttProperties();
+        props.add(new MqttProperties.IntegerProperty(PUBLICATION_EXPIRY_INTERVAL.value(), (int) 2147483648L));
+        MqttPublishMessage message = MqttMessageBuilders.publish()
+            .topicName(topic)
+            .messageId(123)
+            .qos(MqttQoS.AT_LEAST_ONCE)
+            .properties(props)
+            .payload(Unpooled.wrappedBuffer("test_pub_payload".getBytes()))
+            .build();
+        channel.writeInbound(message);
+        MqttMessage ackMessage = channel.readOutbound();
+        assertEquals(ackMessage.fixedHeader().messageType(), PUBACK);
+        assertEquals(((MqttMessageIdVariableHeader) ackMessage.variableHeader()).messageId(), 123);
+        assertTrue(channel.isActive());
+
+        ArgumentCaptor<Message> msgCaptor = ArgumentCaptor.forClass(Message.class);
+        verify(distClient).pub(anyLong(), eq(topic), msgCaptor.capture(), eq(clientInfo));
+        assertEquals(msgCaptor.getValue().getExpiryInterval(), Integer.MAX_VALUE);
         verifyEvent(MQTT_SESSION_START, PUB_ACKED);
     }
 

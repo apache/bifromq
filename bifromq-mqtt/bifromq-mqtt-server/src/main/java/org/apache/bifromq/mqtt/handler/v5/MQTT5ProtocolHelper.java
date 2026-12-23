@@ -35,6 +35,7 @@ import static org.apache.bifromq.mqtt.handler.v5.MQTT5MessageUtils.topicAlias;
 import static org.apache.bifromq.mqtt.handler.v5.MQTT5MessageUtils.topicAliasMaximum;
 import static org.apache.bifromq.plugin.eventcollector.ThreadLocalEventPool.getLocal;
 import static org.apache.bifromq.type.MQTTClientInfoConstants.MQTT_CLIENT_ADDRESS_KEY;
+import static org.apache.bifromq.util.TopicUtil.isSharedSubscription;
 import static org.apache.bifromq.util.TopicUtil.isValidTopic;
 import static org.apache.bifromq.util.UTF8Util.isWellFormed;
 
@@ -251,6 +252,12 @@ public class MQTT5ProtocolHelper implements IMQTTProtocolHelper {
                 return farewell(MQTT5MessageBuilders.disconnect().reasonCode(MQTT5DisconnectReasonCode.MalformedPacket)
                         .reasonString("Malformed topic filter:" + topicSub.topicFilter()).build(),
                     getLocal(MalformedTopicFilter.class).topicFilter(topicSub.topicFilter()).clientInfo(clientInfo));
+            }
+            if (topicSub.option().isNoLocal() && isSharedSubscription(topicSub.topicFilter())) {
+                // No Local is a Protocol Error on a Shared Subscription [MQTT-3.8.3-4]
+                return farewell(MQTT5MessageBuilders.disconnect().reasonCode(MQTT5DisconnectReasonCode.ProtocolError)
+                        .reasonString("MQTT5-3.8.3-4").build(),
+                    getLocal(ProtocolViolation.class).statement("MQTT5-3.8.3-4").clientInfo(clientInfo));
             }
         }
         Optional<Integer> subId = Optional.ofNullable(

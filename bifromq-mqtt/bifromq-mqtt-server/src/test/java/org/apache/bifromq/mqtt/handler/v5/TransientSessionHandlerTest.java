@@ -352,6 +352,29 @@ public class TransientSessionHandlerTest extends BaseSessionHandlerTest {
     }
 
     @Test
+    public void sharedSubWithNoLocalIsProtocolError() {
+        mockCheckPermission(true);
+        mockDistMatch(true);
+        mockRetainMatch();
+        // [MQTT-3.8.3-4] It is a Protocol Error to set the No Local bit to 1 on a Shared Subscription
+        MqttSubscriptionOption opt = new MqttSubscriptionOption(MqttQoS.AT_LEAST_ONCE, true, false,
+            MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE);
+        MqttSubscribeMessage subMsg = MqttMessageBuilders.subscribe().messageId(903)
+            .addSubscription("$share/g1/testTopic", opt).build();
+        channel.writeInbound(subMsg);
+        channel.advanceTimeBy(6, TimeUnit.SECONDS);
+        channel.runPendingTasks();
+        channel.flushOutbound();
+        MqttMessage disconnMessage = channel.readOutbound();
+        assertEquals(disconnMessage.fixedHeader().messageType(), DISCONNECT);
+        assertEquals(((MqttReasonCodeAndPropertiesVariableHeader) disconnMessage.variableHeader()).reasonCode(),
+            MQTT5DisconnectReasonCode.ProtocolError.value());
+        assertFalse(channel.isActive());
+        verify(localDistService, never()).match(anyLong(), anyString(), anyLong(), any());
+        verifyEvent(MQTT_SESSION_START, PROTOCOL_VIOLATION, MQTT_SESSION_STOP);
+    }
+
+    @Test
     public void transientSubExceedInboxLimit() {
         mockCheckPermission(true);
         mockDistMatch(true);

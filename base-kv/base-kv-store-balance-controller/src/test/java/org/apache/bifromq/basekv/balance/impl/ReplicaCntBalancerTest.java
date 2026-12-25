@@ -19,6 +19,8 @@
 
 package org.apache.bifromq.basekv.balance.impl;
 
+import static org.apache.bifromq.basekv.balance.impl.ReplicaCntBalancer.LOAD_RULE_LEARNERS;
+import static org.apache.bifromq.basekv.balance.impl.ReplicaCntBalancer.LOAD_RULE_VOTERS;
 import static org.apache.bifromq.basekv.utils.BoundaryUtil.FULL_BOUNDARY;
 import static org.apache.bifromq.basekv.utils.DescriptorUtil.getEffectiveEpoch;
 import static org.apache.bifromq.basekv.utils.DescriptorUtil.getEffectiveRoute;
@@ -28,6 +30,8 @@ import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertTrue;
 
 import com.google.protobuf.ByteString;
+import com.google.protobuf.Struct;
+import com.google.protobuf.Value;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -45,6 +49,7 @@ import org.apache.bifromq.basekv.raft.proto.ClusterConfig;
 import org.apache.bifromq.basekv.raft.proto.RaftNodeStatus;
 import org.apache.bifromq.basekv.utils.EffectiveRoute;
 import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class ReplicaCntBalancerTest {
@@ -53,6 +58,49 @@ public class ReplicaCntBalancerTest {
     @BeforeMethod
     public void setUp() {
         balancer = new ReplicaCntBalancer("testCluster", "localStore", 3, 2);
+    }
+
+    @DataProvider
+    public Object[][] replicaCounts() {
+        return new Object[][] {
+            {1, -1, true},
+            {3, 0, true},
+            {3, 2, true},
+            {Integer.MAX_VALUE, Integer.MAX_VALUE, true},
+            {-1, 0, false},
+            {0, 0, false},
+            {2, 0, false},
+            {0.5, 0, false},
+            {2.5, 0, false},
+            {Integer.MAX_VALUE + 2L, 0, false},
+            {Double.NaN, 0, false},
+            {Double.POSITIVE_INFINITY, 0, false},
+            {3, -2, false},
+            {3, -0.5, false},
+            {3, 1.5, false},
+            {3, Integer.MAX_VALUE + 1L, false},
+            {3, Double.NaN, false},
+            {3, Double.POSITIVE_INFINITY, false}
+        };
+    }
+
+    @Test(dataProvider = "replicaCounts")
+    public void validateReplicaCounts(double voters, double learners, boolean valid) {
+        Struct rules = Struct.newBuilder()
+            .putFields(LOAD_RULE_VOTERS, Value.newBuilder().setNumberValue(voters).build())
+            .putFields(LOAD_RULE_LEARNERS, Value.newBuilder().setNumberValue(learners).build())
+            .build();
+        assertEquals(balancer.validate(rules), valid);
+    }
+
+    @Test
+    public void requireBothCountsAsNumbers() {
+        for (String field : Set.of(LOAD_RULE_VOTERS, LOAD_RULE_LEARNERS)) {
+            Struct.Builder rules = balancer.initialLoadRules().toBuilder();
+            assertFalse(balancer.validate(rules.removeFields(field).build()));
+            assertFalse(balancer.validate(rules.putFields(field, Value.newBuilder().setStringValue("1").build())
+                .build()));
+        }
     }
 
     @Test

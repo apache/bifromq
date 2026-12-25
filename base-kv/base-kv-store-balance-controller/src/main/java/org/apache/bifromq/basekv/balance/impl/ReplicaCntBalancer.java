@@ -92,15 +92,16 @@ public class ReplicaCntBalancer extends RuleBasedPlacementBalancer {
     @Override
     public boolean validate(Struct loadRules) {
         Value voters = loadRules.getFieldsMap().get(LOAD_RULE_VOTERS);
-        // voters must be odd number
-        if (voters == null
-            || !voters.hasNumberValue()
-            || voters.getNumberValue() == 0
-            || voters.getNumberValue() % 2 == 0) {
+        Value learners = loadRules.getFieldsMap().get(LOAD_RULE_LEARNERS);
+        return isValidCount(voters, 1) && voters.getNumberValue() % 2 == 1 && isValidCount(learners, -1);
+    }
+
+    private static boolean isValidCount(Value value, int minimum) {
+        if (value == null || !value.hasNumberValue()) {
             return false;
         }
-        Value learners = loadRules.getFieldsMap().get(LOAD_RULE_LEARNERS);
-        return learners != null && learners.hasNumberValue() && !(learners.getNumberValue() < -1);
+        double count = value.getNumberValue();
+        return count >= minimum && count <= Integer.MAX_VALUE && count == Math.floor(count);
     }
 
     @Override

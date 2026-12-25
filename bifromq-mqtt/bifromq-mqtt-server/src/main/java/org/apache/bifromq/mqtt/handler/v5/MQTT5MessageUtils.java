@@ -104,7 +104,8 @@ public class MQTT5MessageUtils {
     }
 
     public static Optional<Integer> messageExpiryInterval(MqttProperties mqttProperties) {
-        return integerMqttProperty(mqttProperties, MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL);
+        return fourByteIntegerMqttProperty(mqttProperties,
+            MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL);
     }
 
     public static Optional<String> contentType(MqttProperties mqttProperties) {
@@ -142,6 +143,13 @@ public class MQTT5MessageUtils {
             .map(MqttProperties.MqttProperty::value);
     }
 
+    // Four Byte Integers are unsigned 32-bit values, but Netty decodes them into a signed int, so values of 2^31 and
+    // above come back negative. Cap them at Integer.MAX_VALUE seconds (about 68 years) instead.
+    static Optional<Integer> fourByteIntegerMqttProperty(MqttProperties mqttProperties,
+                                                         MqttProperties.MqttPropertyType type) {
+        return integerMqttProperty(mqttProperties, type).map(value -> value < 0 ? Integer.MAX_VALUE : value);
+    }
+
     static Optional<String> stringMqttProperty(MqttProperties mqttProperties, MqttProperties.MqttPropertyType type) {
         return Optional.ofNullable((MqttProperties.StringProperty) mqttProperties.getProperty(type.value()))
             .map(MqttProperties.MqttProperty::value);
@@ -169,7 +177,7 @@ public class MQTT5MessageUtils {
             now);
         LWT.Builder lwtBuilder = LWT.newBuilder()
             .setTopic(connMsg.payload().willTopic())
-            .setDelaySeconds(integerMqttProperty(connMsg.payload().willProperties(),
+            .setDelaySeconds(fourByteIntegerMqttProperty(connMsg.payload().willProperties(),
                 MqttProperties.MqttPropertyType.WILL_DELAY_INTERVAL).orElse(0));
         Message willMsg = toMessage(0,
             QoS.forNumber(connMsg.variableHeader().willQos()),

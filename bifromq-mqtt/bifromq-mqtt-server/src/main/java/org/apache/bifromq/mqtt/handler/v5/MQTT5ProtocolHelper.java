@@ -25,7 +25,6 @@ import static org.apache.bifromq.mqtt.handler.record.ProtocolResponse.farewellNo
 import static org.apache.bifromq.mqtt.handler.record.ProtocolResponse.response;
 import static org.apache.bifromq.mqtt.handler.record.ProtocolResponse.responseNothing;
 import static org.apache.bifromq.mqtt.handler.v5.MQTT5MessageUtils.isUTF8Payload;
-import static org.apache.bifromq.mqtt.handler.v5.MQTT5MessageUtils.messageExpiryInterval;
 import static org.apache.bifromq.mqtt.handler.v5.MQTT5MessageUtils.receiveMaximum;
 import static org.apache.bifromq.mqtt.handler.v5.MQTT5MessageUtils.requestProblemInformation;
 import static org.apache.bifromq.mqtt.handler.v5.MQTT5MessageUtils.responseTopic;
@@ -525,12 +524,6 @@ public class MQTT5ProtocolHelper implements IMQTTProtocolHelper {
         }
         String topic = message.variableHeader().topicName();
         MqttProperties mqttProperties = message.variableHeader().properties();
-        if (messageExpiryInterval(mqttProperties).orElse(Integer.MAX_VALUE) < 0) {
-            return farewell(MQTT5MessageBuilders.disconnect().reasonCode(MQTT5DisconnectReasonCode.ProtocolError)
-                    .reasonString("MessageExpiryInterval must be non-negative integer").build(),
-                getLocal(ProtocolViolation.class).statement("MessageExpiryInterval must be non-negative integer")
-                    .clientInfo(clientInfo));
-        }
         if (subscriptionIdentifier(mqttProperties).isPresent()) {
             return farewell(MQTT5MessageBuilders.disconnect().reasonCode(MQTT5DisconnectReasonCode.ProtocolError)
                     .reasonString("MQTT5-3.3.4-6").build(),

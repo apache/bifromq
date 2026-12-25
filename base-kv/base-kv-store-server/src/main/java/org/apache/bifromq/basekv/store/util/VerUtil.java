@@ -44,6 +44,14 @@ public class VerUtil {
     }
 
     /**
+     * Advance the greater unsigned boundary version and reset the config version.
+     * All replicas must compute the same result when applying a merge command.
+     */
+    public static long bumpForMerge(long mergerVer, long mergeeVer) {
+        return bump(Long.compareUnsigned(mergerVer, mergeeVer) >= 0 ? mergerVer : mergeeVer, true);
+    }
+
+    /**
      * Check if two versions corresponds to identical boundaries.
      *
      * @param ver1 the first version

@@ -1410,10 +1410,10 @@ public class KVRangeFSM implements IKVRangeFSM {
                                                     // leave state & ver unchanged
                                                     return NOOP;
                                                 } else {
-                                                    long newVer = Math.max(ver, request.getMergeeVer());
+                                                    long newVer = VerUtil.bumpForMerge(ver, request.getMergeeVer());
                                                     Boundary mergedBoundary = combine(boundary, request.getBoundary());
                                                     migrater
-                                                        .ver(VerUtil.bump(newVer, true))
+                                                        .ver(newVer)
                                                         .boundary(mergedBoundary)
                                                         .state(State.newBuilder()
                                                             .setType(Normal)

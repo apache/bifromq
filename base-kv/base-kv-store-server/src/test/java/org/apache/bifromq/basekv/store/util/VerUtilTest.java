@@ -24,6 +24,7 @@ import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
 import org.apache.bifromq.basekv.MockableTest;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class VerUtilTest extends MockableTest {
@@ -57,6 +58,26 @@ public class VerUtilTest extends MockableTest {
         long ver = 0xFFFFFFFF_AAAAAAAAL;
         long bumped = VerUtil.bump(ver, true);
         assertEquals(bumped, 0x00000000_00000000L);
+    }
+
+    @DataProvider
+    public Object[][] mergeVersions() {
+        return new Object[][] {
+            {0x00000002_00000001L, 0x00000001_FFFFFFFFL, 0x00000003_00000000L},
+            {0x00000005_00000001L, 0x00000005_FFFFFFFFL, 0x00000006_00000000L},
+            {0x7FFFFFFF_FFFFFFFFL, 0x80000000_00000001L, 0x80000001_00000000L},
+            {0x80000002_00000002L, 0x00000000_00000001L, 0x80000003_00000000L},
+            {0x80000001_FFFFFFFFL, 0xFFFFFFFE_00000000L, 0xFFFFFFFF_00000000L},
+            {0xFFFFFFFF_00000001L, 0x00000001_00000000L, 0x00000000_00000000L}
+        };
+    }
+
+    @Test(dataProvider = "mergeVersions")
+    public void testBumpForMerge(long first, long second, long expected) {
+        assertEquals(VerUtil.bumpForMerge(first, second), expected);
+        assertEquals(VerUtil.bumpForMerge(second, first), expected);
+        assertFalse(VerUtil.boundaryCompatible(first, expected));
+        assertFalse(VerUtil.boundaryCompatible(second, expected));
     }
 
     @Test

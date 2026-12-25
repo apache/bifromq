@@ -29,6 +29,8 @@ import static io.netty.handler.codec.mqtt.MqttConnectReturnCode.CONNECTION_REFUS
 import static io.netty.handler.codec.mqtt.MqttConnectReturnCode.CONNECTION_REFUSED_SERVER_MOVED;
 import static io.netty.handler.codec.mqtt.MqttConnectReturnCode.CONNECTION_REFUSED_UNSPECIFIED_ERROR;
 import static io.netty.handler.codec.mqtt.MqttConnectReturnCode.CONNECTION_REFUSED_USE_ANOTHER_SERVER;
+import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.REQUEST_PROBLEM_INFORMATION;
+import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.REQUEST_RESPONSE_INFORMATION;
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.SERVER_REFERENCE;
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.WILL_DELAY_INTERVAL;
 import static org.apache.bifromq.plugin.eventcollector.EventType.MALFORMED_CLIENT_IDENTIFIER;
@@ -42,6 +44,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -525,6 +528,58 @@ public class ConnectHandlerTest extends MockableTest {
         when(authProvider.auth(any(MQTT5AuthData.class))).thenReturn(new CompletableFuture<>());
         channel.writeInbound(connMsg);
         verify(authProvider).auth(any(MQTT5AuthData.class));
+    }
+
+    @DataProvider
+    public Object[][] invalidRequestInformation() {
+        return new Object[][] {
+            {REQUEST_PROBLEM_INFORMATION, 2, "MQTT5-3.1.2.11.7"},
+            {REQUEST_PROBLEM_INFORMATION, 255, "MQTT5-3.1.2.11.7"},
+            {REQUEST_RESPONSE_INFORMATION, 2, "MQTT5-3.1.2.11.6"},
+            {REQUEST_RESPONSE_INFORMATION, 255, "MQTT5-3.1.2.11.6"}
+        };
+    }
+
+    @Test(dataProvider = "invalidRequestInformation")
+    public void invalidRequestInformationIsProtocolError(MqttProperties.MqttPropertyType type,
+                                                         int value,
+                                                         String reason) {
+        channel.writeInbound(connectWithProperty(type, value));
+        channel.advanceTimeBy(6, TimeUnit.SECONDS);
+        channel.runScheduledPendingTasks();
+        MqttConnAckMessage connAckMessage = channel.readOutbound();
+        assertEquals(connAckMessage.variableHeader().connectReturnCode(), CONNECTION_REFUSED_PROTOCOL_ERROR);
+        assertEquals(MQTT5MessageUtils.reasonString(connAckMessage.variableHeader().properties()).orElseThrow(),
+            reason);
+        assertFalse(channel.isOpen());
+        verify(eventCollector).report(argThat(e -> e.type() == PROTOCOL_ERROR));
+        verify(authProvider, never()).auth(any(MQTT5AuthData.class));
+    }
+
+    @DataProvider
+    public Object[][] validRequestInformation() {
+        return new Object[][] {
+            {REQUEST_PROBLEM_INFORMATION, 0},
+            {REQUEST_PROBLEM_INFORMATION, 1},
+            {REQUEST_RESPONSE_INFORMATION, 0},
+            {REQUEST_RESPONSE_INFORMATION, 1}
+        };
+    }
+
+    @Test(dataProvider = "validRequestInformation")
+    public void validRequestInformationPassesValidation(MqttProperties.MqttPropertyType type, int value) {
+        when(authProvider.auth(any(MQTT5AuthData.class))).thenReturn(new CompletableFuture<>());
+        channel.writeInbound(connectWithProperty(type, value));
+        verify(authProvider).auth(any(MQTT5AuthData.class));
+    }
+
+    private MqttConnectMessage connectWithProperty(MqttProperties.MqttPropertyType type, int value) {
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.IntegerProperty(type.value(), value));
+        return MqttMessageBuilders.connect().clientId("client")
+            .protocolVersion(MqttVersion.MQTT_5)
+            .properties(properties)
+            .build();
     }
 
     @Test

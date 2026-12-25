@@ -38,6 +38,8 @@ import static io.netty.handler.codec.mqtt.MqttConnectReturnCode.CONNECTION_REFUS
 import static io.netty.handler.codec.mqtt.MqttConnectReturnCode.CONNECTION_REFUSED_UNSPECIFIED_ERROR;
 import static io.netty.handler.codec.mqtt.MqttConnectReturnCode.CONNECTION_REFUSED_UNSUPPORTED_PROTOCOL_VERSION;
 import static io.netty.handler.codec.mqtt.MqttConnectReturnCode.CONNECTION_REFUSED_USE_ANOTHER_SERVER;
+import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.REQUEST_PROBLEM_INFORMATION;
+import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.REQUEST_RESPONSE_INFORMATION;
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.SESSION_EXPIRY_INTERVAL;
 import static org.apache.bifromq.metrics.TenantMetric.MqttAuthFailureCount;
 import static org.apache.bifromq.mqtt.handler.MQTTConnectHandler.AuthResult.goAway;
@@ -45,6 +47,7 @@ import static org.apache.bifromq.mqtt.handler.MQTTConnectHandler.AuthResult.ok;
 import static org.apache.bifromq.mqtt.handler.condition.ORCondition.or;
 import static org.apache.bifromq.mqtt.handler.v5.MQTT5MessageUtils.authData;
 import static org.apache.bifromq.mqtt.handler.v5.MQTT5MessageUtils.authMethod;
+import static org.apache.bifromq.mqtt.handler.v5.MQTT5MessageUtils.integerMqttProperty;
 import static org.apache.bifromq.mqtt.handler.v5.MQTT5MessageUtils.isUTF8Payload;
 import static org.apache.bifromq.mqtt.handler.v5.MQTT5MessageUtils.maximumPacketSize;
 import static org.apache.bifromq.mqtt.handler.v5.MQTT5MessageUtils.mqttProps;
@@ -232,7 +235,31 @@ public class MQTT5ConnectHandler extends MQTTConnectHandler {
                 .build(),
                 getLocal(ProtocolError.class).statement("MQTT5-3.1.2.11.3"));
         }
+        // Request Response Information and Request Problem Information must be 0 or 1 [3.1.2.11.6], [3.1.2.11.7]
+        if (!isZeroOrOne(connMsg, REQUEST_RESPONSE_INFORMATION)) {
+            return invalidRequestInformation("MQTT5-3.1.2.11.6", clientAddress);
+        }
+        if (!isZeroOrOne(connMsg, REQUEST_PROBLEM_INFORMATION)) {
+            return invalidRequestInformation("MQTT5-3.1.2.11.7", clientAddress);
+        }
         return null;
+    }
+
+    private static boolean isZeroOrOne(MqttConnectMessage connMsg, MqttProperties.MqttPropertyType type) {
+        return integerMqttProperty(connMsg.variableHeader().properties(), type)
+            .map(value -> value == 0 || value == 1)
+            .orElse(true);
+    }
+
+    private static GoAway invalidRequestInformation(String statement, InetSocketAddress clientAddress) {
+        return new GoAway(MqttMessageBuilders
+            .connAck()
+            .returnCode(CONNECTION_REFUSED_PROTOCOL_ERROR)
+            .properties(MQTT5MessageBuilders.connAckProperties()
+                .reasonString(statement)
+                .build())
+            .build(),
+            getLocal(ProtocolError.class).statement(statement).peerAddress(clientAddress));
     }
 
     @Override

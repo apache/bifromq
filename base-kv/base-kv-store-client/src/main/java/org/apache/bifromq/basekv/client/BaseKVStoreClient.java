@@ -184,16 +184,7 @@ final class BaseKVStoreClient implements IBaseKVStoreClient {
         clusterInfoObservable = Observable.combineLatest(landscapeObserver.landscape(), rpcClient.serverList()
                 .map(servers -> Maps.transformValues(servers, metadata ->
                     metadata.get(RPC_METADATA_STORE_ID))), ClusterInfo::new)
-            .observeOn(SHARE_CLIENT_SCHEDULER)
-            .filter(clusterInfo -> {
-                boolean complete = Sets.newHashSet(clusterInfo.serverToStoreMap.values())
-                    .equals(clusterInfo.storeDescriptors.keySet());
-                if (!complete) {
-                    log.debug("Incomplete cluster[{}] info: storeDescriptors={}, serverToStoreMap={}", clusterId,
-                        clusterInfo.storeDescriptors, clusterInfo.serverToStoreMap);
-                }
-                return complete;
-            });
+            .observeOn(SHARE_CLIENT_SCHEDULER);
         disposables.add(clusterInfoObservable.subscribe(this::refresh));
     }
 
@@ -209,7 +200,9 @@ final class BaseKVStoreClient implements IBaseKVStoreClient {
 
     @Override
     public Observable<Set<KVRangeStoreDescriptor>> describe() {
-        return clusterInfoObservable.map(clusterInfo -> Sets.newHashSet(clusterInfo.storeDescriptors.values()));
+        // Balancers need the complete landscape to make replica placement decisions.
+        return clusterInfoObservable.filter(ClusterInfo::isComplete)
+            .map(info -> Sets.newHashSet(info.storeDescriptors.values()));
     }
 
     @Override
@@ -483,13 +476,15 @@ final class BaseKVStoreClient implements IBaseKVStoreClient {
 
     private void refresh(ClusterInfo clusterInfo) {
         log.debug("Cluster[{}] info update\n{}", clusterId, clusterInfo);
+        // Keep ranges visible while their leaders have no RPC endpoint, so requests can fail with ServerNotFound.
         boolean rangeRouteUpdated = refreshRangeRoute(clusterInfo);
-        boolean storeRouteUpdated = refreshStoreRoute(clusterInfo);
+        ClusterInfo routable = clusterInfo.routable();
+        boolean storeRouteUpdated = refreshStoreRoute(routable);
         if (storeRouteUpdated) {
-            refreshQueryPipelines(clusterInfo.storeDescriptors.keySet());
+            refreshQueryPipelines(routable.storeDescriptors.keySet());
         }
         if (rangeRouteUpdated || storeRouteUpdated) {
-            refreshMutPipelines(clusterInfo.storeDescriptors);
+            refreshMutPipelines(routable.storeDescriptors);
         }
     }
 
@@ -596,5 +591,24 @@ final class BaseKVStoreClient implements IBaseKVStoreClient {
 
     private record ClusterInfo(Map<String, KVRangeStoreDescriptor> storeDescriptors,
                                Map<String, String> serverToStoreMap) {
+        boolean isComplete() {
+            return Sets.newHashSet(serverToStoreMap.values()).equals(storeDescriptors.keySet());
+        }
+
+        ClusterInfo routable() {
+            if (isComplete()) {
+                return this;
+            }
+            Map<String, KVRangeStoreDescriptor> descriptors = new HashMap<>();
+            Map<String, String> servers = new HashMap<>();
+            serverToStoreMap.forEach((server, store) -> {
+                KVRangeStoreDescriptor descriptor = storeDescriptors.get(store);
+                if (descriptor != null) {
+                    descriptors.put(store, descriptor);
+                    servers.put(server, store);
+                }
+            });
+            return new ClusterInfo(descriptors, servers);
+        }
     }
 }

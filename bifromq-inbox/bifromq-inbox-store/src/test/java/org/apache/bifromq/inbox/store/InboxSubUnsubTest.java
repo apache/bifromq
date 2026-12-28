@@ -30,6 +30,9 @@ import org.apache.bifromq.inbox.storage.proto.BatchUnsubReply;
 import org.apache.bifromq.inbox.storage.proto.BatchUnsubRequest;
 import org.apache.bifromq.inbox.storage.proto.InboxVersion;
 import org.apache.bifromq.type.ClientInfo;
+import org.apache.bifromq.type.QoS;
+import org.apache.bifromq.type.RetainHandling;
+import org.apache.bifromq.type.TopicFilterOption;
 import java.util.Set;
 import org.testng.annotations.Test;
 
@@ -119,6 +122,60 @@ public class InboxSubUnsubTest extends InboxStoreTest {
             .build();
         code = requestSub(subParams).get(0);
         assertEquals(code, BatchSubReply.Code.EXISTS);
+    }
+
+    @Test(groups = "integration")
+    public void subExistingWithDifferentOption() {
+        long now = 0;
+        String tenantId = "tenantId";
+        String inboxId = "inboxId-" + System.nanoTime();
+        String topicFilter = "/a/b/c";
+        long incarnation = System.nanoTime();
+        ClientInfo client = ClientInfo.newBuilder().setTenantId(tenantId).build();
+        BatchAttachRequest.Params attachParams = BatchAttachRequest.Params.newBuilder()
+            .setInboxId(inboxId)
+            .setIncarnation(incarnation)
+            .setExpirySeconds(5)
+            .setClient(client)
+            .setNow(now)
+            .build();
+        InboxVersion inboxVersion = requestAttach(attachParams).get(0);
+
+        TopicFilterOption option1 = TopicFilterOption.newBuilder()
+            .setQos(QoS.AT_LEAST_ONCE)
+            .setRetainHandling(RetainHandling.SEND_AT_SUBSCRIBE)
+            .setIncarnation(1)
+            .build();
+        BatchSubRequest.Params subParams = BatchSubRequest.Params.newBuilder()
+            .setTenantId(tenantId)
+            .setInboxId(inboxId)
+            .setVersion(inboxVersion)
+            .setTopicFilter(topicFilter)
+            .setOption(option1)
+            .setMaxTopicFilters(10)
+            .setNow(now)
+            .build();
+        assertEquals(requestSub(subParams).get(0), BatchSubReply.Code.OK);
+
+        // re-subscribe the same topic filter with a different option
+        TopicFilterOption option2 = option1.toBuilder()
+            .setRetainHandling(RetainHandling.SEND_AT_SUBSCRIBE_IF_NOT_YET_EXISTS)
+            .setIncarnation(2)
+            .build();
+        subParams = subParams.toBuilder().setOption(option2).build();
+        assertEquals(requestSub(subParams).get(0), BatchSubReply.Code.EXISTS);
+
+        // the stored option is updated
+        BatchUnsubRequest.Params unsubParams = BatchUnsubRequest.Params.newBuilder()
+            .setTenantId(tenantId)
+            .setInboxId(inboxId)
+            .setVersion(inboxVersion)
+            .setTopicFilter(topicFilter)
+            .setNow(now)
+            .build();
+        BatchUnsubReply.Result result = requestUnsub(unsubParams).get(0);
+        assertEquals(result.getCode(), BatchUnsubReply.Code.OK);
+        assertEquals(result.getOption(), option2);
     }
 
     @Test(groups = "integration")

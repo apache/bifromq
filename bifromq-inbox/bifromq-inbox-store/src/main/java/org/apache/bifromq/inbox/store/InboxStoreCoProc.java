@@ -1021,14 +1021,16 @@ final class InboxStoreCoProc implements IKVRangeCoProc {
             InboxMetadata.Builder metadataBuilder = metadataOpt.get().toBuilder();
             if (metadata.getTopicFiltersCount() < maxTopicFilters) {
                 TopicFilterOption option = metadataBuilder.getTopicFiltersMap().get(params.getTopicFilter());
-                if (option != null && option.equals(params.getOption())) {
+                if (option != null) {
+                    // the subscription already exists, update its option if changed
+                    if (!option.equals(params.getOption())) {
+                        metadataBuilder.putTopicFilters(params.getTopicFilter(), params.getOption());
+                    }
                     replyBuilder.addCode(BatchSubReply.Code.EXISTS);
                 } else {
                     metadataBuilder.putTopicFilters(params.getTopicFilter(), params.getOption());
                     replyBuilder.addCode(BatchSubReply.Code.OK);
-                    if (option == null) {
-                        addedSubCounts.merge(params.getTenantId(), 1, Integer::sum);
-                    }
+                    addedSubCounts.merge(params.getTenantId(), 1, Integer::sum);
                 }
             } else {
                 replyBuilder.addCode(BatchSubReply.Code.EXCEED_LIMIT);

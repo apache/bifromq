@@ -97,7 +97,12 @@ public class CommandUtil {
                 ClusterConfig currentRangeLayout = currentRangeLeader.descriptor().getConfig();
                 if (!currentRangeLayout.getNextVotersList().isEmpty()
                     || !currentRangeLayout.getNextLearnersList().isEmpty()) {
-                    // abort generation if current layout is in config change process
+                    if (expectedRange.equals(currentRange)) {
+                        // the range is in the middle of a config change, leave it untouched this round
+                        // and keep generating commands for the other ranges
+                        continue;
+                    }
+                    // abort generation if a config-changing range is involved in split/merge
                     return null;
                 }
                 if (expectedRange.equals(currentRange)) {

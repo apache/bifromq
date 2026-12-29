@@ -103,6 +103,7 @@ public abstract class MQTTPersistentSessionHandler extends MQTTSessionHandler im
     );
     private boolean qos0Confirming = false;
     private boolean inboxConfirming = false;
+    private boolean fetchPaused = false;
     private long nextSendSeq = 0;
     private long qos0ConfirmUpToSeq;
     private long inboxConfirmedUpToSeq = -1;
@@ -152,10 +153,35 @@ public abstract class MQTTPersistentSessionHandler extends MQTTSessionHandler im
     }
 
     @Override
+    public void channelWritabilityChanged(ChannelHandlerContext ctx) {
+        super.channelWritabilityChanged(ctx);
+        if (inboxReader == null || !this.ctx.channel().isActive()) {
+            return;
+        }
+        if (!ctx.channel().isWritable()) {
+            pauseFetch();
+        } else if (fetchPaused) {
+            fetchPaused = false;
+            cancelScheduledHint();
+            drainStaging();
+            if (inboxReader == null || !this.ctx.channel().isActive()) {
+                return;
+            }
+            if (!ctx.channel().isWritable()) {
+                pauseFetch();
+            } else {
+                fetchPaused = false;
+                inboxReader.hint(clientReceiveQuota());
+            }
+        }
+    }
+
+    @Override
     public void doTearDown(ChannelHandlerContext ctx) {
         cancelScheduledHint();
         if (inboxReader != null) {
             inboxReader.close();
+            inboxReader = null;
         }
         int remainInboxSize =
             stagingBuffer.values().stream().reduce(0, (acc, msg) -> acc + msg.message.estBytes(), Integer::sum);
@@ -385,17 +411,38 @@ public abstract class MQTTPersistentSessionHandler extends MQTTSessionHandler im
         inboxReader = inboxClient.openInboxReader(clientInfo().getTenantId(), userSessionId,
             inboxVersion.getIncarnation());
         inboxReader.fetch(this::consume);
-        inboxReader.hint(clientReceiveQuota());
+        hintFetchCapacity();
         // resume channel read after inbox being setup
         onInitialized();
         resumeChannelRead();
     }
 
+    private void pauseFetch() {
+        if (!fetchPaused && inboxReader != null && ctx.channel().isActive()) {
+            fetchPaused = true;
+            cancelScheduledHint();
+            inboxReader.hint(0);
+        }
+    }
+
+    private void hintFetchCapacity() {
+        if (inboxReader == null || !ctx.channel().isActive()) {
+            return;
+        }
+        if (ctx.channel().isWritable()) {
+            if (!fetchPaused) {
+                inboxReader.hint(clientReceiveQuota());
+            }
+        } else {
+            pauseFetch();
+        }
+    }
+
     private void scheduleHintTimeout() {
         cancelScheduledHint();
         hintTimeout = ctx.executor().schedule(() -> {
-            inboxReader.hint(clientReceiveQuota());
             hintTimeout = null;
+            hintFetchCapacity();
         }, ThreadLocalRandom.current().nextLong(15, 45), TimeUnit.SECONDS);
     }
 
@@ -460,7 +507,7 @@ public abstract class MQTTPersistentSessionHandler extends MQTTSessionHandler im
             }
         }
         confirmedMsgs.clear();
-        inboxReader.hint(clientReceiveQuota());
+        hintFetchCapacity();
         ctx.executor().execute(this::drainStaging);
     }
 
@@ -488,7 +535,7 @@ public abstract class MQTTPersistentSessionHandler extends MQTTSessionHandler im
                         if (upToSeq < inboxConfirmedUpToSeq) {
                             confirmSendBuffer();
                         } else {
-                            inboxReader.hint(clientReceiveQuota());
+                            hintFetchCapacity();
                         }
                     }
                     case NO_INBOX, CONFLICT ->
@@ -505,7 +552,7 @@ public abstract class MQTTPersistentSessionHandler extends MQTTSessionHandler im
                         if (upToSeq < inboxConfirmedUpToSeq) {
                             confirmSendBuffer();
                         } else {
-                            inboxReader.hint(clientReceiveQuota());
+                            hintFetchCapacity();
                         }
                     }
                     default -> {
@@ -536,8 +583,16 @@ public abstract class MQTTPersistentSessionHandler extends MQTTSessionHandler im
                         }
                     }
                 }
-                case BACK_PRESSURE_REJECTED -> scheduleHintTimeout();
-                case TRY_LATER -> inboxReader.hint(clientReceiveQuota());
+                case BACK_PRESSURE_REJECTED -> {
+                    if (inboxReader != null && ctx.channel().isActive()) {
+                        if (!ctx.channel().isWritable()) {
+                            pauseFetch();
+                        } else if (!fetchPaused) {
+                            scheduleHintTimeout();
+                        }
+                    }
+                }
+                case TRY_LATER -> hintFetchCapacity();
                 case NO_INBOX, ERROR ->
                     handleProtocolResponse(helper().onInboxTransientError(fetched.getResult().name()));
                 default -> {

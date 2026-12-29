@@ -25,11 +25,14 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 
 import com.google.protobuf.ByteString;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelHandlerContext;
@@ -37,8 +40,15 @@ import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.mqtt.MqttDecoder;
+import io.netty.handler.codec.mqtt.MqttFixedHeader;
+import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageBuilders;
+import io.netty.handler.codec.mqtt.MqttMessageIdVariableHeader;
+import io.netty.handler.codec.mqtt.MqttMessageType;
+import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
+import io.netty.handler.codec.mqtt.MqttPublishVariableHeader;
+import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttSubAckMessage;
 import io.netty.handler.codec.mqtt.MqttSubscribeMessage;
 import io.netty.handler.codec.mqtt.MqttVersion;
@@ -170,5 +180,145 @@ public class TransientSessionCustomizedUserPropsTest extends BaseSessionHandlerT
             topicFilterOptionCaptor.capture(), any(), anyLong());
         TopicFilterOption topicFilterOption = topicFilterOptionCaptor.getValue();
         assertEquals(topicFilterOption.getUserProperties(), grantedUserProps);
+    }
+
+    @Test
+    public void inboundUserPropsForTopicAliasPubQoS0() {
+        mockCheckPermission(true);
+        mockDistDist(true);
+        when(userPropsCustomizer.inbound(anyString(), any(), any(), any(), anyLong()))
+            .thenAnswer(inv -> {
+                String resolvedTopic = inv.getArgument(0);
+                return resolvedTopic.isEmpty()
+                    ? List.of()
+                    : List.of(new UserProperty("resolved-topic", resolvedTopic));
+            });
+
+        // Baseline non-alias QoS 0 publish
+        String baselineTopic = "baseline/topic";
+        channel.writeInbound(MQTTMessageUtils.publishQoS0Message(baselineTopic, 0));
+        // Register alias 1 -> topic
+        channel.writeInbound(MQTTMessageUtils.publishMQTT5QoS0Message(topic, 0, 1));
+        // Alias-only QoS 0 publish (empty wire topic + alias 1)
+        channel.writeInbound(MQTTMessageUtils.publishMQTT5QoS0Message("", 0, 1));
+
+        verify(userPropsCustomizer, never()).inbound(eq(""), any(), any(), any(), anyLong());
+        verify(userPropsCustomizer, times(1))
+            .inbound(eq(baselineTopic), eq(QoS.AT_MOST_ONCE), any(), eq(clientInfo), anyLong());
+        verify(userPropsCustomizer, times(2))
+            .inbound(eq(topic), eq(QoS.AT_MOST_ONCE), any(), eq(clientInfo), anyLong());
+
+        ArgumentCaptor<Message> msgCaptor = ArgumentCaptor.forClass(Message.class);
+        verify(distClient, times(2)).pub(anyLong(), eq(topic), msgCaptor.capture(), eq(clientInfo));
+        for (Message distMsg : msgCaptor.getAllValues()) {
+            assertEquals(distMsg.getUserProperties().getUserPropertiesList(),
+                List.of(StringPair.newBuilder().setKey("resolved-topic").setValue(topic).build()));
+        }
+    }
+
+    @Test
+    public void inboundUserPropsForTopicAliasPubQoS1() {
+        mockCheckPermission(true);
+        mockDistDist(true);
+        when(userPropsCustomizer.inbound(anyString(), any(), any(), any(), anyLong()))
+            .thenAnswer(inv -> {
+                String resolvedTopic = inv.getArgument(0);
+                return resolvedTopic.isEmpty()
+                    ? List.of()
+                    : List.of(new UserProperty("resolved-topic", resolvedTopic));
+            });
+
+        channel.writeInbound(MQTTMessageUtils.publishMQTT5QoS1Message(topic, 1, 1));
+        MqttMessage ack1 = channel.readOutbound();
+        assertEquals(((MqttMessageIdVariableHeader) ack1.variableHeader()).messageId(), 1);
+
+        channel.writeInbound(MQTTMessageUtils.publishMQTT5QoS1Message("", 2, 1));
+        MqttMessage ack2 = channel.readOutbound();
+        assertEquals(((MqttMessageIdVariableHeader) ack2.variableHeader()).messageId(), 2);
+
+        verify(userPropsCustomizer, never()).inbound(eq(""), any(), any(), any(), anyLong());
+        verify(userPropsCustomizer, times(2))
+            .inbound(eq(topic), eq(QoS.AT_LEAST_ONCE), any(), eq(clientInfo), anyLong());
+
+        ArgumentCaptor<Message> msgCaptor = ArgumentCaptor.forClass(Message.class);
+        verify(distClient, times(2)).pub(anyLong(), eq(topic), msgCaptor.capture(), eq(clientInfo));
+        for (Message distMsg : msgCaptor.getAllValues()) {
+            assertEquals(distMsg.getUserProperties().getUserPropertiesList(),
+                List.of(StringPair.newBuilder().setKey("resolved-topic").setValue(topic).build()));
+        }
+    }
+
+    @Test
+    public void inboundUserPropsForTopicAliasPubQoS2() {
+        mockCheckPermission(true);
+        mockDistDist(true);
+        when(userPropsCustomizer.inbound(anyString(), any(), any(), any(), anyLong()))
+            .thenAnswer(inv -> {
+                String resolvedTopic = inv.getArgument(0);
+                return resolvedTopic.isEmpty()
+                    ? List.of()
+                    : List.of(new UserProperty("resolved-topic", resolvedTopic));
+            });
+
+        channel.writeInbound(MQTTMessageUtils.publishMQTT5QoS2Message(topic, 1, 1));
+        MqttMessage rec1 = channel.readOutbound();
+        assertEquals(((MqttMessageIdVariableHeader) rec1.variableHeader()).messageId(), 1);
+
+        channel.writeInbound(MQTTMessageUtils.publishMQTT5QoS2Message("", 2, 1));
+        MqttMessage rec2 = channel.readOutbound();
+        assertEquals(((MqttMessageIdVariableHeader) rec2.variableHeader()).messageId(), 2);
+
+        verify(userPropsCustomizer, never()).inbound(eq(""), any(), any(), any(), anyLong());
+        verify(userPropsCustomizer, times(2))
+            .inbound(eq(topic), eq(QoS.EXACTLY_ONCE), any(), eq(clientInfo), anyLong());
+
+        ArgumentCaptor<Message> msgCaptor = ArgumentCaptor.forClass(Message.class);
+        verify(distClient, times(2)).pub(anyLong(), eq(topic), msgCaptor.capture(), eq(clientInfo));
+        for (Message distMsg : msgCaptor.getAllValues()) {
+            assertEquals(distMsg.getUserProperties().getUserPropertiesList(),
+                List.of(StringPair.newBuilder().setKey("resolved-topic").setValue(topic).build()));
+        }
+    }
+
+    @Test
+    public void inboundUserPropsForReboundTopicAliasAndWireUserProps() {
+        mockCheckPermission(true);
+        mockDistDist(true);
+        when(userPropsCustomizer.inbound(anyString(), any(), any(), any(), anyLong()))
+            .thenAnswer(inv -> {
+                String resolvedTopic = inv.getArgument(0);
+                return resolvedTopic.isEmpty()
+                    ? List.of()
+                    : List.of(new UserProperty("resolved-topic", resolvedTopic));
+            });
+
+        String topicV1 = "topic/v1";
+        String topicV2 = "topic/v2";
+        channel.writeInbound(MQTTMessageUtils.publishMQTT5QoS0Message(topicV1, 0, 1));
+        channel.writeInbound(MQTTMessageUtils.publishMQTT5QoS0Message("", 0, 1));
+        // Rebind alias 1 to topicV2 and send alias-only publish with a wire user property
+        channel.writeInbound(MQTTMessageUtils.publishMQTT5QoS0Message(topicV2, 0, 1));
+        MqttProperties props = MQTT5MessageUtils.mqttProps()
+            .addTopicAlias(1)
+            .addUserProperty("wire-key", "wire-val")
+            .build();
+        MqttPublishMessage aliasOnlyWithWireProp = new MqttPublishMessage(
+            new MqttFixedHeader(MqttMessageType.PUBLISH, false, MqttQoS.AT_MOST_ONCE, false, 0),
+            new MqttPublishVariableHeader("", 0, props),
+            Unpooled.wrappedBuffer("payload".getBytes()));
+        channel.writeInbound(aliasOnlyWithWireProp);
+
+        verify(userPropsCustomizer, never()).inbound(eq(""), any(), any(), any(), anyLong());
+        verify(userPropsCustomizer, times(2))
+            .inbound(eq(topicV1), eq(QoS.AT_MOST_ONCE), any(), eq(clientInfo), anyLong());
+        verify(userPropsCustomizer, times(2))
+            .inbound(eq(topicV2), eq(QoS.AT_MOST_ONCE), any(), eq(clientInfo), anyLong());
+
+        ArgumentCaptor<Message> v2Captor = ArgumentCaptor.forClass(Message.class);
+        verify(distClient, times(2)).pub(anyLong(), eq(topicV2), v2Captor.capture(), eq(clientInfo));
+        Message aliasOnlyDistMsg = v2Captor.getAllValues().get(1);
+        assertEquals(aliasOnlyDistMsg.getUserProperties().getUserPropertiesList(), List.of(
+            StringPair.newBuilder().setKey("wire-key").setValue("wire-val").build(),
+            StringPair.newBuilder().setKey("resolved-topic").setValue(topicV2).build()));
     }
 }

@@ -227,6 +227,20 @@ public class MQTTMessageUtils {
         return new MqttPublishMessage(mqttFixedHeader, mqttPublishVariableHeader, buf);
     }
 
+    public static MqttPublishMessage publishMQTT5QoS2Message(String topicName, int packetId, int alias) {
+        MqttFixedHeader mqttFixedHeader =
+            new MqttFixedHeader(MqttMessageType.PUBLISH, false, MqttQoS.EXACTLY_ONCE, false, 0);
+
+        MqttProperties mqttProperties = new MqttProperties();
+        mqttProperties.add(new IntegerProperty(TOPIC_ALIAS.value(), alias));
+        MqttPublishVariableHeader mqttPublishVariableHeader =
+            new MqttPublishVariableHeader(topicName, packetId, mqttProperties);
+
+        ByteBuf buf = Unpooled.wrappedBuffer("test_pub_payload".getBytes());
+
+        return new MqttPublishMessage(mqttFixedHeader, mqttPublishVariableHeader, buf);
+    }
+
     public static MqttPublishMessage publishQoS1Message(String topicName, int packetId) {
         MqttFixedHeader mqttFixedHeader =
             new MqttFixedHeader(MqttMessageType.PUBLISH, false, MqttQoS.AT_LEAST_ONCE, false, 0);

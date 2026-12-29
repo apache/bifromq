@@ -27,6 +27,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
@@ -39,7 +42,9 @@ import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.mqtt.MqttDecoder;
+import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageBuilders;
+import io.netty.handler.codec.mqtt.MqttMessageIdVariableHeader;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttSubAckMessage;
 import io.netty.handler.codec.mqtt.MqttSubscribeMessage;
@@ -70,6 +75,7 @@ import org.apache.bifromq.type.StringPair;
 import org.apache.bifromq.type.TopicFilterOption;
 import org.apache.bifromq.type.TopicMessage;
 import org.apache.bifromq.type.UserProperties;
+import org.mockito.ArgumentCaptor;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -198,5 +204,41 @@ public class PersistentSessionCustomizedUserPropsTest extends BaseSessionHandler
         assertEquals(userProperty.getValue(), "value1");
         verifyEvent(QOS0_PUSHED);
         assertEquals(fetchHints.size(), 1);
+    }
+
+    @Test
+    public void inboundUserPropsForTopicAliasPub() {
+        mockCheckPermission(true);
+        mockDistDist(true);
+        when(userPropsCustomizer.inbound(anyString(), any(), any(), any(), anyLong()))
+            .thenAnswer(inv -> {
+                String resolvedTopic = inv.getArgument(0);
+                return resolvedTopic.isEmpty()
+                    ? List.of()
+                    : List.of(new UserProperty("resolved-topic", resolvedTopic));
+            });
+
+        channel.writeInbound(MQTTMessageUtils.publishMQTT5QoS1Message(topic, 1, 1));
+        MqttMessage ack1 = channel.readOutbound();
+        assertEquals(((MqttMessageIdVariableHeader) ack1.variableHeader()).messageId(), 1);
+
+        channel.writeInbound(MQTTMessageUtils.publishMQTT5QoS1Message("", 2, 1));
+        MqttMessage ack2 = channel.readOutbound();
+        assertEquals(((MqttMessageIdVariableHeader) ack2.variableHeader()).messageId(), 2);
+
+        channel.writeInbound(MQTTMessageUtils.publishMQTT5QoS0Message("", 0, 1));
+
+        verify(userPropsCustomizer, never()).inbound(eq(""), any(), any(), any(), anyLong());
+        verify(userPropsCustomizer, times(2))
+            .inbound(eq(topic), eq(QoS.AT_LEAST_ONCE), any(), eq(clientInfo), anyLong());
+        verify(userPropsCustomizer, times(1))
+            .inbound(eq(topic), eq(QoS.AT_MOST_ONCE), any(), eq(clientInfo), anyLong());
+
+        ArgumentCaptor<Message> msgCaptor = ArgumentCaptor.forClass(Message.class);
+        verify(distClient, times(3)).pub(anyLong(), eq(topic), msgCaptor.capture(), eq(clientInfo));
+        for (Message distMsg : msgCaptor.getAllValues()) {
+            assertEquals(distMsg.getUserProperties().getUserPropertiesList(),
+                List.of(StringPair.newBuilder().setKey("resolved-topic").setValue(topic).build()));
+        }
     }
 }

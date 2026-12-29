@@ -705,7 +705,7 @@ public class MQTT5ProtocolHelper implements IMQTTProtocolHelper {
 
     @Override
     public Message buildDistMessage(MqttPublishMessage message, ClientInfo publisher) {
-        return MQTT5MessageUtils.toMessage(message, publisher, userPropertiesCustomizer);
+        return MQTT5MessageUtils.toMessage(getTopic(message), message, publisher, userPropertiesCustomizer);
     }
 
     @Override

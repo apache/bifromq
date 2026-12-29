@@ -181,10 +181,10 @@ public class MQTT5MessageUtils {
         return lwtBuilder.setMessage(willMsg).build();
     }
 
-    static Message toMessage(MqttPublishMessage pubMsg,
+    static Message toMessage(String topic,
+                             MqttPublishMessage pubMsg,
                              ClientInfo publisher,
                              IUserPropsCustomizer userPropsCustomizer) {
-        String topic = pubMsg.variableHeader().topicName();
         QoS pubQoS = QoS.forNumber(pubMsg.fixedHeader().qosLevel().value());
         ByteString payload = ByteString.copyFrom(pubMsg.payload().nioBuffer());
         long now = HLC.INST.get();

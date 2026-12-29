@@ -67,6 +67,8 @@ import io.reactivex.rxjava3.subjects.BehaviorSubject;
 import io.reactivex.rxjava3.subjects.Subject;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -1591,58 +1593,78 @@ public class KVRangeFSM implements IKVRangeFSM {
                                                            List<String> mergeeReplicas,
                                                            List<String> mergerVoters,
                                                            IKVRangeWritable.Migrater migrater) {
+        // the preferred replica is tried first, the rest follow in random order as failover sources
+        List<String> candidates = new ArrayList<>(new LinkedHashSet<>(mergeeReplicas));
+        String preferred = randomPickOne(mergeeReplicas, mergerVoters);
+        candidates.remove(preferred);
+        Collections.shuffle(candidates);
+        candidates.add(0, preferred);
+
+        CompletableFuture<Optional<TryMigrateResult>> attempts = CompletableFuture.completedFuture(Optional.empty());
+        for (String candidate : candidates) {
+            attempts = attempts.thenCompose(prev -> prev.isPresent()
+                ? CompletableFuture.completedFuture(prev)
+                : migrateFrom(mergeeId, candidate, migrater));
+        }
+        return attempts.thenCompose(attempt -> {
+            if (attempt.isPresent()) {
+                return CompletableFuture.completedFuture(attempt.get());
+            }
+            // restore failed, abort and check if merge has done
+            migrater.abort();
+            log.debug("Migration failed: mergeeId={}", KVRangeIdUtil.toString(mergeeId));
+            return wal.retrieveCommitted(kvRange.currentLastAppliedIndex() + 1, Long.MAX_VALUE)
+                .handle((logEntryItr, e) -> {
+                    if (e != null) {
+                        log.error("Failed to retrieve log from wal from index[{}]",
+                            kvRange.currentLastAppliedIndex() + 1, e);
+                        return TryMigrateResult.FAILED;
+                    }
+                    boolean migrationDone = false;
+                    while (logEntryItr.hasNext()) {
+                        LogEntry logEntry = logEntryItr.next();
+                        if (logEntry.hasData()) {
+                            try {
+                                KVRangeCommand command = ZeroCopyParser.parse(logEntry.getData(),
+                                    KVRangeCommand.parser());
+                                if (command.hasMergeDone()) {
+                                    log.debug("Merge has done by {}",
+                                        command.getMergeDone().getStoreId());
+                                    migrationDone = true;
+                                    break;
+                                }
+                            } catch (Throwable t) {
+                                // should not happen
+                                log.error("Failed to parse logEntry", t);
+                                break;
+                            }
+                        }
+                    }
+                    logEntryItr.close();
+                    return migrationDone
+                        ? TryMigrateResult.SUCCESS_AFTER_RESET : TryMigrateResult.FAILED;
+                });
+        });
+    }
+
+    private CompletableFuture<Optional<TryMigrateResult>> migrateFrom(KVRangeId mergeeId,
+                                                                      String mergeeVoter,
+                                                                      IKVRangeWritable.Migrater migrater) {
         String sessionId = UUID.randomUUID().toString();
-        String mergeeVoter = randomPickOne(mergeeReplicas, mergerVoters);
         IKVRangeSnapshotReceiver receiver = new KVRangeSnapshotReceiver(sessionId, mergeeId,
             mergeeVoter, messenger, metricManager, fsmExecutor, Math.max(1, opts.getMergeTimeoutSec() / 4), log);
         log.debug("Start migrating data from mergee: mergeeId={}, store={}, session={}",
             KVRangeIdUtil.toString(mergeeId), mergeeVoter, sessionId);
-        CompletableFuture<TryMigrateResult> migrateTask = receiver.start(migrater::put)
-            .thenCompose(result -> {
-                switch (result.code()) {
-                    case TIME_OUT, NOT_FOUND, ERROR -> {
-                        // restore failed, abort and check if merge has done
-                        migrater.abort();
-                        log.debug("Migration failed: mergeeId={}, store={}, result={}",
-                            KVRangeIdUtil.toString(mergeeId), mergeeVoter, result);
-                        return wal.retrieveCommitted(kvRange.currentLastAppliedIndex() + 1, Long.MAX_VALUE)
-                            .handle((logEntryItr, e) -> {
-                                if (e != null) {
-                                    log.error("Failed to retrieve log from wal from index[{}]",
-                                        kvRange.currentLastAppliedIndex() + 1, e);
-                                    return TryMigrateResult.FAILED;
-                                }
-                                boolean migrationDone = false;
-                                while (logEntryItr.hasNext()) {
-                                    LogEntry logEntry = logEntryItr.next();
-                                    if (logEntry.hasData()) {
-                                        try {
-                                            KVRangeCommand command = ZeroCopyParser.parse(logEntry.getData(),
-                                                KVRangeCommand.parser());
-                                            if (command.hasMergeDone()) {
-                                                log.debug("Merge has done by {}",
-                                                    command.getMergeDone().getStoreId());
-                                                migrationDone = true;
-                                                break;
-                                            }
-                                        } catch (Throwable t) {
-                                            // should not happen
-                                            log.error("Failed to parse logEntry", t);
-                                            break;
-                                        }
-                                    }
-                                }
-                                logEntryItr.close();
-                                return migrationDone
-                                    ? TryMigrateResult.SUCCESS_AFTER_RESET : TryMigrateResult.FAILED;
-                            });
-                    }
-                    default -> {
-                        log.debug("Migration completed: mergeeId={}, store={}",
-                            KVRangeIdUtil.toString(mergeeId), mergeeVoter);
-                        return CompletableFuture.completedFuture(TryMigrateResult.SUCCESS);
-                    }
+        CompletableFuture<Optional<TryMigrateResult>> attempt = receiver.start(migrater::put)
+            .thenApply(result -> {
+                if (result.code() == IKVRangeSnapshotReceiver.Code.DONE) {
+                    log.debug("Migration completed: mergeeId={}, store={}",
+                        KVRangeIdUtil.toString(mergeeId), mergeeVoter);
+                    return Optional.of(TryMigrateResult.SUCCESS);
                 }
+                log.debug("Migration attempt failed: mergeeId={}, store={}, result={}",
+                    KVRangeIdUtil.toString(mergeeId), mergeeVoter, result);
+                return Optional.<TryMigrateResult>empty();
             });
         messenger.send(KVRangeMessage.newBuilder()
             .setRangeId(mergeeId)
@@ -1652,7 +1674,7 @@ public class KVRangeFSM implements IKVRangeFSM {
                 .setMergerId(id)
                 .build())
             .build());
-        return migrateTask;
+        return attempt;
     }
 
     private CompletableFuture<TryCancelMergingResult> tryCancelMerging(String taskId, long ver) {
@@ -2285,7 +2307,8 @@ public class KVRangeFSM implements IKVRangeFSM {
         log.debug("Handle DataMerge request: \n{}", request);
         AtomicReference<Disposable> disposableRef = new AtomicReference<>();
         disposables.add(descriptorSubject
-            .filter(desc -> desc.getState() == WaitingForMerge)
+            // a Merged mergee still owns its intact data and keeps serving the replicas which are still migrating
+            .filter(desc -> desc.getState() == WaitingForMerge || desc.getState() == Merged)
             .firstElement()
             .observeOn(Schedulers.from(mgmtExecutor))
             .doOnSubscribe(disposableRef::set)

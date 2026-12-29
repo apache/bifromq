@@ -94,6 +94,47 @@ public class InboxAdminTest extends InboxStoreTest {
     }
 
     @Test(groups = "integration")
+    public void attachAfterSameMillisecondImmediateDetach() {
+        when(sessionDictClient.exist(any())).thenReturn(CompletableFuture.completedFuture(OnlineCheckResult.EXISTS));
+        long now = HLC.INST.getPhysical();
+        String tenantId = "tenantId-" + System.nanoTime();
+        String inboxId = "inboxId-" + System.nanoTime();
+        long inc1 = HLC.INST.get();
+        ClientInfo client = ClientInfo.newBuilder().setTenantId(tenantId).build();
+        BatchAttachRequest.Params firstAttach = BatchAttachRequest.Params.newBuilder()
+            .setInboxId(inboxId)
+            .setIncarnation(inc1)
+            .setExpirySeconds(300)
+            .setClient(client)
+            .setNow(now)
+            .build();
+        InboxVersion v1 = requestAttach(firstAttach).get(0);
+        assertEquals(v1.getIncarnation(), inc1);
+        assertEquals(v1.getMod(), 0);
+
+        BatchDetachRequest.Params detachParams = BatchDetachRequest.Params.newBuilder()
+            .setTenantId(tenantId)
+            .setInboxId(inboxId)
+            .setExpirySeconds(0)
+            .setDiscardLWT(true)
+            .setNow(now)
+            .build();
+        assertEquals(requestDetach(detachParams).get(0), BatchDetachReply.Code.OK);
+
+        long inc2 = HLC.INST.get();
+        BatchAttachRequest.Params secondAttach = BatchAttachRequest.Params.newBuilder()
+            .setInboxId(inboxId)
+            .setIncarnation(inc2)
+            .setExpirySeconds(300)
+            .setClient(client)
+            .setNow(now)
+            .build();
+        InboxVersion v2 = requestAttach(secondAttach).get(0);
+        assertEquals(v2.getIncarnation(), inc2);
+        assertEquals(v2.getMod(), 0);
+    }
+
+    @Test(groups = "integration")
     public void attachToCreatePhantomInbox() {
         when(sessionDictClient.exist(any())).thenReturn(CompletableFuture.completedFuture(OnlineCheckResult.EXISTS));
         long now = HLC.INST.getPhysical();

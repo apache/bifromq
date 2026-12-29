@@ -1968,7 +1968,16 @@ final class InboxStoreCoProc implements IKVRangeCoProc {
         if (!metadata.hasDetachedAt()) {
             return false;
         }
-        return Duration.ofMillis(metadata.getDetachedAt()).plusSeconds(metadata.getExpirySeconds()).toMillis() < nowTS;
+        int expirySeconds = metadata.getExpirySeconds();
+        if (Integer.compareUnsigned(expirySeconds, UINT_MAX) == 0) {
+            // UINT_MAX never expire according to MQTT5 spec
+            return false;
+        }
+        long detachedAt = metadata.getDetachedAt();
+        if (nowTS < detachedAt) {
+            return false;
+        }
+        return nowTS - detachedAt >= Integer.toUnsignedLong(expirySeconds) * 1000L;
     }
 
     private Optional<InboxMetadata> getLatestInboxVersion(String tenantId, String inboxId, IKVRangeReader reader) {

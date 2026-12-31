@@ -19,8 +19,6 @@
 
 package org.apache.bifromq.mqtt.utils;
 
-import static io.netty.buffer.ByteBufUtil.utf8Bytes;
-
 import io.netty.handler.codec.mqtt.MqttConnAckMessage;
 import io.netty.handler.codec.mqtt.MqttConnAckVariableHeader;
 import io.netty.handler.codec.mqtt.MqttConnectMessage;
@@ -335,13 +333,13 @@ public class MQTT5MessageSizer implements IMQTTMessageSizer {
     private <T> int sizeContentType(MqttProperties.MqttProperty<T> mqttProp) {
         assert mqttProp instanceof MqttProperties.StringProperty;
         // 1 byte for encoding propertyId: (0x03) ContentType
-        return 1 + utf8Bytes(((MqttProperties.StringProperty) mqttProp).value());
+        return 1 + IMQTTMessageSizer.sizeUTF8EncodedString(((MqttProperties.StringProperty) mqttProp).value());
     }
 
     private <T> int sizeResponseTopic(MqttProperties.MqttProperty<T> mqttProp) {
         assert mqttProp instanceof MqttProperties.StringProperty;
         // 1 byte for encoding propertyId: (0x08) ResponseTopic
-        return 1 + utf8Bytes(((MqttProperties.StringProperty) mqttProp).value());
+        return 1 + IMQTTMessageSizer.sizeUTF8EncodedString(((MqttProperties.StringProperty) mqttProp).value());
     }
 
     private <T> int sizeCorrelationData(MqttProperties.MqttProperty<T> mqttProp) {
@@ -366,7 +364,7 @@ public class MQTT5MessageSizer implements IMQTTMessageSizer {
     private <T> int sizeAssignedIdentifier(MqttProperties.MqttProperty<T> mqttProp) {
         assert mqttProp instanceof MqttProperties.StringProperty;
         // 1 byte for encoding propertyId: (0x12) AssignedIdentifier
-        return 1 + utf8Bytes(((MqttProperties.StringProperty) mqttProp).value());
+        return 1 + IMQTTMessageSizer.sizeUTF8EncodedString(((MqttProperties.StringProperty) mqttProp).value());
     }
 
     private <T> int sizeServerKeepAlive(MqttProperties.MqttProperty<T> mqttProp) {
@@ -412,13 +410,13 @@ public class MQTT5MessageSizer implements IMQTTMessageSizer {
     private <T> int sizeResponseInformaiton(MqttProperties.MqttProperty<T> mqttProp) {
         assert mqttProp instanceof MqttProperties.StringProperty;
         // 1 byte for encoding propertyId: (0x1A) ResponseInformation
-        return 1 + utf8Bytes(((MqttProperties.StringProperty) mqttProp).value());
+        return 1 + IMQTTMessageSizer.sizeUTF8EncodedString(((MqttProperties.StringProperty) mqttProp).value());
     }
 
     private <T> int sizeServerReference(MqttProperties.MqttProperty<T> mqttProp) {
         assert mqttProp instanceof MqttProperties.StringProperty;
         // 1 byte for encoding propertyId: (0x1C) ServerReference
-        return 1 + utf8Bytes(((MqttProperties.StringProperty) mqttProp).value());
+        return 1 + IMQTTMessageSizer.sizeUTF8EncodedString(((MqttProperties.StringProperty) mqttProp).value());
     }
 
     private <T> int sizeReasonStringProp(MqttProperties.MqttProperty<T> mqttProp) {

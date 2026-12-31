@@ -129,6 +129,43 @@ public class MQTT5MessageSizerTest extends MockableTest {
     }
 
     @Test
+    public void testPublishWithStringProperties() {
+        // Content Type and Response Topic are UTF-8 encoded strings, so each
+        // carries a 2-byte length prefix on the wire [MQTT5-1.5.7].
+        MqttMessage message = MQTT5MessageBuilders.pub()
+            .message(new RoutedMessage("topic",
+                Message.newBuilder()
+                    .setPayload(ByteString.copyFromUtf8("payload"))
+                    .setContentType("text/plain")
+                    .setResponseTopic("resp/5533")
+                    .build(),
+                ClientInfo.getDefaultInstance(), "topicFilter",
+                TopicFilterOption.getDefaultInstance(),
+                HLC.INST.get(), true, false, 0))
+            .build();
+        verifySize(message);
+    }
+
+    @Test
+    public void testConnectAckWithStringProperties() {
+        // Assigned Client Identifier, Response Information and Server Reference
+        // are UTF-8 encoded strings with a 2-byte length prefix [MQTT5-1.5.7].
+        MqttProperties mqttProperties = MQTT5MessageUtils.mqttProps()
+            .addServerReference("serverReference")
+            .build();
+        mqttProperties.add(new MqttProperties.StringProperty(
+            MqttProperties.MqttPropertyType.ASSIGNED_CLIENT_IDENTIFIER.value(), "assignedClientId"));
+        mqttProperties.add(new MqttProperties.StringProperty(
+            MqttProperties.MqttPropertyType.RESPONSE_INFORMATION.value(), "responseInformation"));
+        MqttMessage message = MqttMessageBuilders.connAck()
+            .properties(mqttProperties)
+            .sessionPresent(true)
+            .returnCode(MqttConnectReturnCode.CONNECTION_ACCEPTED)
+            .build();
+        verifySize(message);
+    }
+
+    @Test
     public void testPubAck() {
         MqttMessage message = MQTT5MessageBuilders.pubAck(true)
             .packetId(1)

@@ -21,8 +21,13 @@ package org.apache.bifromq.inbox.store;
 
 import static org.apache.bifromq.basekv.utils.BoundaryUtil.FULL_BOUNDARY;
 import static org.apache.bifromq.basekv.utils.BoundaryUtil.inRange;
+import static org.apache.bifromq.plugin.settingprovider.Setting.RetainEnabled;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
@@ -48,8 +53,9 @@ import org.apache.bifromq.basekv.store.api.IKVWriter;
 import org.apache.bifromq.basekv.store.proto.ROCoProcInput;
 import org.apache.bifromq.basekv.store.proto.RWCoProcInput;
 import org.apache.bifromq.dist.client.IDistClient;
+import org.apache.bifromq.dist.client.PubResult;
 import org.apache.bifromq.inbox.client.IInboxClient;
-import org.apache.bifromq.inbox.rpc.proto.DeleteReply;
+import org.apache.bifromq.inbox.record.TenantInboxInstance;
 import org.apache.bifromq.inbox.storage.proto.BatchAttachRequest;
 import org.apache.bifromq.inbox.storage.proto.BatchCheckSubReply;
 import org.apache.bifromq.inbox.storage.proto.BatchCheckSubRequest;
@@ -58,13 +64,21 @@ import org.apache.bifromq.inbox.storage.proto.BatchDetachRequest;
 import org.apache.bifromq.inbox.storage.proto.BatchExistRequest;
 import org.apache.bifromq.inbox.storage.proto.BatchFetchInboxStateReply;
 import org.apache.bifromq.inbox.storage.proto.BatchFetchInboxStateRequest;
+import org.apache.bifromq.inbox.storage.proto.BatchSendLWTReply;
+import org.apache.bifromq.inbox.storage.proto.BatchSendLWTRequest;
 import org.apache.bifromq.inbox.storage.proto.BatchSubReply;
 import org.apache.bifromq.inbox.storage.proto.BatchSubRequest;
+import org.apache.bifromq.inbox.storage.proto.GCRequest;
 import org.apache.bifromq.inbox.storage.proto.InboxServiceROCoProcInput;
 import org.apache.bifromq.inbox.storage.proto.InboxServiceROCoProcOutput;
 import org.apache.bifromq.inbox.storage.proto.InboxServiceRWCoProcInput;
 import org.apache.bifromq.inbox.storage.proto.InboxServiceRWCoProcOutput;
 import org.apache.bifromq.inbox.storage.proto.InboxVersion;
+import org.apache.bifromq.inbox.storage.proto.LWT;
+import org.apache.bifromq.inbox.store.delay.DelayTaskRunner;
+import org.apache.bifromq.inbox.store.delay.ExpireInboxTask;
+import org.apache.bifromq.inbox.store.delay.IDelayTaskRunner;
+import org.apache.bifromq.inbox.store.delay.SendLWTTask;
 import org.apache.bifromq.plugin.eventcollector.IEventCollector;
 import org.apache.bifromq.plugin.resourcethrottler.IResourceThrottler;
 import org.apache.bifromq.plugin.settingprovider.ISettingProvider;
@@ -72,6 +86,7 @@ import org.apache.bifromq.retain.client.IRetainClient;
 import org.apache.bifromq.sessiondict.client.ISessionDictClient;
 import org.apache.bifromq.type.ClientInfo;
 import org.apache.bifromq.type.TopicFilterOption;
+import org.mockito.ArgumentCaptor;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -83,30 +98,40 @@ public class InboxStoreCoProcExpiryTest {
 
     private InMemoryKVRange kvRange;
     private InboxStoreCoProc coProc;
+    private IDelayTaskRunner<TenantInboxInstance> taskRunner;
     private long reqIdSeq;
 
     @BeforeMethod
+    @SuppressWarnings("unchecked")
     public void setUp() {
         kvRange = new InMemoryKVRange();
-        IInboxClient inboxClient = mock(IInboxClient.class);
-        when(inboxClient.delete(any())).thenReturn(CompletableFuture.completedFuture(
-            DeleteReply.newBuilder().setCode(DeleteReply.Code.OK).build()));
-        coProc = new InboxStoreCoProc(
+        try (var runners = mockConstruction(DelayTaskRunner.class)) {
+            coProc = createCoProc();
+            taskRunner = runners.constructed().get(0);
+        }
+        reqIdSeq = 1L;
+    }
+
+    private InboxStoreCoProc createCoProc() {
+        IDistClient distClient = mock(IDistClient.class);
+        when(distClient.pub(anyLong(), any(), any(), any())).thenReturn(CompletableFuture.completedFuture(PubResult.OK));
+        ISettingProvider settings = mock(ISettingProvider.class);
+        when(settings.provide(RetainEnabled, TENANT_ID)).thenReturn(false);
+        return new InboxStoreCoProc(
             "test-cluster",
             "test-store",
             KVRangeId.newBuilder().setEpoch(1).setId(1).build(),
-            mock(IDistClient.class),
-            inboxClient,
+            distClient,
+            mock(IInboxClient.class),
             mock(IRetainClient.class),
             mock(ISessionDictClient.class),
-            mock(ISettingProvider.class),
+            settings,
             mock(IEventCollector.class),
             mock(IResourceThrottler.class),
             () -> kvRange,
             Duration.ofSeconds(10),
             Duration.ofSeconds(60),
             100);
-        reqIdSeq = 1L;
     }
 
     @AfterMethod
@@ -187,6 +212,7 @@ public class InboxStoreCoProcExpiryTest {
         InboxVersion v1 = attach(100L, uintMax, detachedAt);
         assertEquals(sub(v1, "a/b", detachedAt), BatchSubReply.Code.OK);
         assertEquals(detachVersion(v1, uintMax, detachedAt), BatchDetachReply.Code.OK);
+        verify(taskRunner, never()).schedule(any(), any());
 
         long farFuture = detachedAt + 1_000_000_000_000L;
         assertTrue(exist(farFuture));
@@ -217,17 +243,90 @@ public class InboxStoreCoProcExpiryTest {
         assertTrue(exist(Long.MAX_VALUE));
     }
 
+    @Test
+    public void detachSchedulesUnsignedExpiry() {
+        long now = 1_700_000_000_000L;
+        InboxVersion version = attach(100L, 0x80000000, now);
+        assertEquals(detachVersion(version, 0x80000000, now), BatchDetachReply.Code.OK);
+
+        ArgumentCaptor<ExpireInboxTask> expiry = ArgumentCaptor.forClass(ExpireInboxTask.class);
+        verify(taskRunner).schedule(any(), expiry.capture());
+        assertEquals(expiry.getValue().getDelay(), Duration.ofSeconds(0x80000000L));
+    }
+
+    @Test
+    public void willDelayIsCappedByUnsignedExpiry() {
+        long now = 1_700_000_000_000L;
+        LWT will = LWT.newBuilder().setTopic("will").setDelaySeconds(0xFFFFFFFE).build();
+        InboxVersion version = attach(100L, 0x80000000, now, will);
+        assertEquals(detachVersion(version, 0x80000000, now), BatchDetachReply.Code.OK);
+
+        ArgumentCaptor<SendLWTTask> send = ArgumentCaptor.forClass(SendLWTTask.class);
+        verify(taskRunner).schedule(any(), send.capture());
+        // The scheduler adds less than one second of jitter.
+        assertEquals(send.getValue().getDelay().toSeconds(), 0x80000000L);
+    }
+
+    @Test
+    public void sendingWillSchedulesRemainingUnsignedExpiry() {
+        long now = 1_700_000_000_000L;
+        LWT will = LWT.newBuilder().setTopic("will").setDelaySeconds(5).build();
+        InboxVersion version = attach(100L, 0x80000000, now, will);
+        assertEquals(detachVersion(version, 0x80000000, now), BatchDetachReply.Code.OK);
+        ArgumentCaptor<SendLWTTask> send = ArgumentCaptor.forClass(SendLWTTask.class);
+        verify(taskRunner).schedule(any(), send.capture());
+        assertEquals(send.getValue().getDelay().toSeconds(), 5L);
+
+        BatchSendLWTRequest.Params.Builder params = BatchSendLWTRequest.Params.newBuilder()
+            .setTenantId(TENANT_ID)
+            .setInboxId(INBOX_ID)
+            .setVersion(version.toBuilder().setMod(version.getMod() + 1))
+            .setNow(now + 5_000L);
+        BatchSendLWTReply reply = query(InboxServiceROCoProcInput.newBuilder()
+            .setReqId(reqIdSeq++)
+            .setBatchSendLWT(BatchSendLWTRequest.newBuilder().addParams(params))
+            .build()).getBatchSendLWT();
+        assertEquals(reply.getCode(0), BatchSendLWTReply.Code.OK);
+
+        ArgumentCaptor<ExpireInboxTask> expiry = ArgumentCaptor.forClass(ExpireInboxTask.class);
+        verify(taskRunner).schedule(any(), expiry.capture());
+        assertEquals(expiry.getValue().getDelay().toSeconds(), 0x80000000L - 5);
+    }
+
+    @Test
+    public void gcHonorsUnsignedExpiryAndGracePeriod() {
+        long now = 1_700_000_000_000L;
+        InboxVersion version = attach(100L, 0x80000000, now);
+        assertEquals(detachVersion(version, 0x80000000, now), BatchDetachReply.Code.OK);
+
+        long expiry = now + 0x80000000L * 1000L;
+        assertEquals(gcRemovals(expiry + 4_999L), 0);
+        assertEquals(gcRemovals(expiry + 5_000L), 1);
+    }
+
+    private int gcRemovals(long now) {
+        return query(InboxServiceROCoProcInput.newBuilder()
+            .setReqId(reqIdSeq++)
+            .setGc(GCRequest.newBuilder().setNow(now).setScanQuota(1))
+            .build()).getGc().getRemoveSuccess();
+    }
+
     private InboxVersion attach(long incarnation, int expirySeconds, long now) {
-        BatchAttachRequest req = BatchAttachRequest.newBuilder()
-            .addParams(BatchAttachRequest.Params.newBuilder()
-                .setInboxId(INBOX_ID)
-                .setIncarnation(incarnation)
-                .setExpirySeconds(expirySeconds)
-                .setLimit(100)
-                .setClient(CLIENT_INFO)
-                .setNow(now)
-                .build())
-            .build();
+        return attach(incarnation, expirySeconds, now, null);
+    }
+
+    private InboxVersion attach(long incarnation, int expirySeconds, long now, LWT will) {
+        BatchAttachRequest.Params.Builder params = BatchAttachRequest.Params.newBuilder()
+            .setInboxId(INBOX_ID)
+            .setIncarnation(incarnation)
+            .setExpirySeconds(expirySeconds)
+            .setLimit(100)
+            .setClient(CLIENT_INFO)
+            .setNow(now);
+        if (will != null) {
+            params.setLwt(will);
+        }
+        BatchAttachRequest req = BatchAttachRequest.newBuilder().addParams(params).build();
         InboxServiceRWCoProcOutput out = mutate(InboxServiceRWCoProcInput.newBuilder()
             .setReqId(reqIdSeq++)
             .setBatchAttach(req)
@@ -259,7 +358,6 @@ public class InboxStoreCoProcExpiryTest {
                 .setInboxId(INBOX_ID)
                 .setVersion(version)
                 .setExpirySeconds(expirySeconds)
-                .setDiscardLWT(true)
                 .setNow(now)
                 .build())
             .build();

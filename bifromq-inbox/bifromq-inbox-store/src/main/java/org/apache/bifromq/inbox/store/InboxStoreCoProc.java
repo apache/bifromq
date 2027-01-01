@@ -552,9 +552,9 @@ final class InboxStoreCoProc implements IKVRangeCoProc {
                     TenantInboxInstance inboxInstance = new TenantInboxInstance(
                         TENANT_ID_INTERNER.intern(tenantId),
                         new InboxInstance(metadata.getInboxId(), metadata.getIncarnation()));
-                    long detachAtMillis = metadata.getDetachedAt();
-                    long expireAtMillis = detachAtMillis + ofSeconds(metadata.getExpirySeconds()).toMillis();
-                    Duration delay = Duration.ofMillis(Math.max(0, expireAtMillis - now))
+                    long elapsedMillis = now - metadata.getDetachedAt();
+                    long expiryMillis = ofSeconds(Integer.toUnsignedLong(metadata.getExpirySeconds())).toMillis();
+                    Duration delay = Duration.ofMillis(Math.max(0, expiryMillis - elapsedMillis))
                         .plusMillis(ThreadLocalRandom.current().nextLong(0, 1000));
                     delayTaskRunner.schedule(inboxInstance, new ExpireInboxTask(delay, metadata.getMod(), inboxClient));
                 }
@@ -865,16 +865,16 @@ final class InboxStoreCoProc implements IKVRangeCoProc {
                     TENANT_ID_INTERNER.intern(tenantId),
                     new InboxInstance(metadata.getInboxId(), metadata.getIncarnation()));
                 // schedule a task for sending LWT or expiry session
+                long expirySeconds = Integer.toUnsignedLong(metadata.getExpirySeconds());
                 if (metadata.hasLwt()) {
-                    Duration delay = ofSeconds(
-                        Integer.compareUnsigned(metadata.getLwt().getDelaySeconds(), metadata.getExpirySeconds())
-                            < 0 ? metadata.getLwt().getDelaySeconds() : metadata.getExpirySeconds())
+                    long willDelaySeconds = Integer.toUnsignedLong(metadata.getLwt().getDelaySeconds());
+                    Duration delay = ofSeconds(Math.min(willDelaySeconds, expirySeconds))
                         .plusMillis(ThreadLocalRandom.current().nextLong(0, 1000));
                     delayTaskRunner.schedule(inboxInstance, new SendLWTTask(delay, metadata.getMod(), inboxClient));
                 } else {
                     if (Integer.compareUnsigned(metadata.getExpirySeconds(), UINT_MAX) < 0) {
                         // UINT_MAX never expire according to MQTT5 spec
-                        Duration delay = ofSeconds(metadata.getExpirySeconds());
+                        Duration delay = ofSeconds(expirySeconds);
                         delayTaskRunner.schedule(inboxInstance,
                             new ExpireInboxTask(delay, metadata.getMod(), inboxClient));
                     }
@@ -1886,8 +1886,8 @@ final class InboxStoreCoProc implements IKVRangeCoProc {
                 // never expire according to MQTT5 spec
                 futuresHolder.add(CompletableFuture.completedFuture(new ExpireCheckResult(latestInboxMetadata, false)));
             } else {
-                long expireMillis = ofSeconds(expireSeconds).toMillis();
-                if (detachedAtMillis + expireMillis + 5000 > now) {
+                long expireMillis = ofSeconds(Integer.toUnsignedLong(expireSeconds)).toMillis();
+                if (now - detachedAtMillis < expireMillis + 5000) {
                     futuresHolder.add(
                         CompletableFuture.completedFuture(
                             new ExpireCheckResult(latestInboxMetadata, false)));
